@@ -3067,9 +3067,23 @@ def _fetch_award_papers(award_id: str, con, limit: int = 200) -> list:
     return works
 
 
+_SERIES_COLORS = ["#EF553B", "#636EFA", "#00A878", "#7B2CBF"]
+_SERIES_BOTH   = "#F2B705"
+
+
+def _tint(hex_colour: str, f: float = 0.55) -> str:
+    """Mix a #rrggbb colour with white (f = share of white)."""
+    r, g, b = (int(hex_colour[i:i + 2], 16) for i in (1, 3, 5))
+    return "#%02x%02x%02x" % tuple(round(c + (255 - c) * f) for c in (r, g, b))
+
+
 def _write_project_influence_html(project_info: dict, focal_ids: set,
                                    works: dict, edges: list, roles: dict,
-                                   output_path: str):
+                                   output_path: str,
+                                   series: Optional[dict] = None):
+    """series (optional): {"labels": {focal_id: short label}} — marks the focal
+    papers as a numbered series: prominent permanent labels, one colour per
+    paper, and citers coloured by which focal paper(s) they cite."""
     field_map = {}
     for w in works.values():
         f = w.get("field") or "Unknown"
@@ -3080,15 +3094,78 @@ def _write_project_influence_html(project_info: dict, focal_ids: set,
     for r in roles.values():
         role_counts[r] = role_counts.get(r, 0) + 1
 
+    cites_map, refd_map = {}, {}
+    series_json, series_html, series_layers_html = "null", "", ""
+    if series:
+        for citing, cited in edges:
+            if cited in series["labels"] and citing not in series["labels"]:
+                cites_map.setdefault(citing, []).append(cited)      # citing a series paper
+            if citing in series["labels"] and cited not in series["labels"]:
+                refd_map.setdefault(cited, []).append(citing)       # cited by a series paper
+        palette = _SERIES_COLORS[:len(series["labels"])]
+        colors  = dict(zip(series["labels"], palette))
+        tints   = {k: _tint(c) for k, c in colors.items()}
+        series_json = json.dumps({"colors": colors, "tints": tints, "both": _SERIES_BOTH})
+        linked = {k: set(cites_map.get(k, [])) | set(refd_map.get(k, []))
+                  for k in set(cites_map) | set(refd_map)}
+        n_both = sum(1 for v in linked.values() if len(v) >= 2)
+        lay = ""
+        for i, (fid, lbl) in enumerate(series["labels"].items()):
+            n_c = sum(1 for v in cites_map.values() if fid in v)
+            n_r = sum(1 for v in refd_map.values() if fid in v)
+            for kind, n, text in (("c", n_c, f"Citing {lbl}"), ("r", n_r, f"Cited by {lbl}")):
+                lay += (f'<div class="tog-row"><label class="tog"><input type="checkbox" '
+                        f'id="lay-{kind}-{i}" data-kind="{kind}" data-fid="{fid}" checked>'
+                        f'<span class="tog-slider" style="background:{colors[fid]}"></span></label>'
+                        f'<span class="leg-dot" style="background:{colors[fid]}"></span>'
+                        f'{html_escape(text)}&nbsp;<span class="badge">{n}</span></div>')
+        n_d2s = sum(1 for wid in works if wid not in series["labels"]
+                    and wid not in cites_map and wid not in refd_map)
+        lay += ('<div class="tog-row"><label class="tog"><input type="checkbox" id="lay-d2" '
+                'data-kind="d2" checked><span class="tog-slider" style="background:#b0bec5">'
+                '</span></label><span class="leg-dot" style="background:#b0bec5"></span>'
+                f'Citing at second step&nbsp;<span class="badge">{n_d2s}</span></div>')
+        n_all = len(series["labels"])
+        n_cit_all = sum(1 for v in cites_map.values() if len(set(v)) == n_all)
+        n_ref_all = sum(1 for v in refd_map.values() if len(set(v)) == n_all)
+        btns = ('<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px">'
+                f'<button class="primary" id="btn-cit-all">Citing all ({n_cit_all})</button>'
+                f'<button class="primary" id="btn-ref-all">Cited by all ({n_ref_all})</button>'
+                '<button class="primary" id="btn-show-all">Show all</button></div>')
+        series_layers_html = f'<div class="sec"><h3>Layers</h3>{lay}{btns}</div>'
+        rows = ""
+        for fid, lbl in series["labels"].items():
+            fw = works.get(fid, {})
+            n_c = sum(1 for v in cites_map.values() if fid in v)
+            rows += (f'<div class="leg-row"><span class="leg-dot" style="background:{colors[fid]}"></span>'
+                     f'<span class="leg-lbl"><b>{html_escape(lbl)}</b> · {fw.get("year") or "—"} · '
+                     f'{fw.get("cit", 0)} citations · {n_c} citers shown</span></div>')
+            rows += (f'<div class="leg-row"><span class="leg-dot" style="background:{tints[fid]}"></span>'
+                     f'<span class="leg-lbl">cites {html_escape(lbl)} only</span></div>')
+        rows += (f'<div class="leg-row"><span class="leg-dot" style="background:{_SERIES_BOTH}"></span>'
+                 f'<span class="leg-lbl">linked to more than one series paper '
+                 f'({n_both})</span></div>')
+        rows += ('<div class="leg-row"><span class="leg-lbl">Shape: ● citing a series paper · '
+                 '■ cited by a series paper · ⬢ both · ★ series paper</span></div>')
+        series_html = f'<div class="sec"><h3>Series</h3>{rows}</div>'
+
     nodes = []
     for wid, w in works.items():
         cit      = w.get("cit", 0) or 0
         role     = roles.get(wid, "d2")
         field    = w.get("field") or "Unknown"
         is_focal = wid in focal_ids
-        size     = 20 if is_focal else max(5, min(16, 5 + 5 * math.log1p(cit)))
+        if series:
+            size = 50 if is_focal else max(6, min(40, 5 + 3.8 * math.log1p(cit)))
+        else:
+            size = 20 if is_focal else max(5, min(16, 5 + 5 * math.log1p(cit)))
         t        = w.get("title") or ""
         label    = (t[:28] + "…") if len(t) > 28 else t
+        if series and wid in series["labels"]:
+            label = series["labels"][wid]
+        important = bool(series and wid in series.get("top_labels", {}))
+        if important:
+            label = series["top_labels"][wid]
         countries = w.get("countries") or []
         country_str = (", ".join(countries[:3]) + ("…" if len(countries) > 3 else "")) if countries else "—"
         funders  = w.get("funders") or []
@@ -3108,6 +3185,9 @@ def _write_project_influence_html(project_info: dict, focal_ids: set,
             "role":        role,
             "is_focal":    is_focal,
             "size":        size,
+            "cites":       sorted(set(cites_map.get(wid, []))),
+            "refd":        sorted(set(refd_map.get(wid, []))),
+            "important":   important,
         }})
 
     cy_edges = _influence_cy_edges(edges)
@@ -3129,7 +3209,9 @@ def _write_project_influence_html(project_info: dict, focal_ids: set,
     proj_type  = project_info.get("type", "award")
     proj_desc  = project_info.get("description", "")
 
-    type_label = "NCT Trial" if proj_type == "nct" else "Grant / Award"
+    type_label = ("Paper series" if series else
+                  "NCT Trial" if proj_type == "nct" else "Grant / Award")
+    map_kind   = "Influence Map" if series else "Project Influence Map"
 
     field_legend = "".join(
         f'<div class="leg-row"><span class="leg-dot" style="background:{c}"></span>'
@@ -3140,7 +3222,7 @@ def _write_project_influence_html(project_info: dict, focal_ids: set,
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>{proj_name} — Project Influence Map</title>
+<title>{proj_name} — {map_kind}</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js"></script>
 <style>
 *{{box-sizing:border-box;margin:0;padding:0}}
@@ -3178,6 +3260,11 @@ a.d-doi{{color:#3060c0;text-decoration:none}}
 a.d-doi:hover{{text-decoration:underline}}
 .leg-row{{display:flex;align-items:center;gap:5px;padding:1px 0;font-size:.7rem}}
 .leg-lbl{{color:#2a2a3e}}
+.zc{{position:absolute;right:12px;top:12px;display:flex;flex-direction:column;gap:4px;z-index:5}}
+.zc button{{background:#fff;color:#1a1a2e;border:1px solid #c8d0e0;border-radius:4px;min-width:34px;height:34px;font-size:1.05rem;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.12);padding:0 8px}}
+.zc button:hover{{background:#e8ecf8}}
+.zc .jump{{font-size:.72rem;font-weight:600;text-align:left;border-left:4px solid #888}}
+.zc-hint{{position:absolute;left:12px;bottom:8px;font-size:.68rem;color:#8090b0;z-index:5}}
 .proj-desc{{font-size:.68rem;color:#6070a0;line-height:1.4;font-style:italic}}
 </style>
 </head>
@@ -3196,7 +3283,9 @@ a.d-doi:hover{{text-decoration:underline}}
       <div><div class="cv">{n_refs}</div><div class="cl">cited papers</div></div>
     </div>
   </div>
-  <div class="sec">
+  {series_html}
+  {series_layers_html}
+  <div class="sec"{' style="display:none"' if series else ''}>
     <h3>Layers</h3>
     <div class="tog-row">
       <label class="tog"><input type="checkbox" id="show-cited-project" checked>
@@ -3257,10 +3346,17 @@ a.d-doi:hover{{text-decoration:underline}}
 </div>
 <div id="cy-wrap">
   <div id="cy"></div>
+  <div class="zc" id="zc">
+    <button id="zc-in" title="Zoom in (+)">+</button>
+    <button id="zc-out" title="Zoom out (−)">−</button>
+    <button id="zc-fit" title="Fit all (0)">⤢</button>
+  </div>
+  <div class="zc-hint">Scroll to zoom · drag to pan · double-click a paper to zoom to its neighbours · keys + − 0</div>
 </div>
 <script>
 const ELEMENTS     = {elements_json};
 const FOCAL_IDS    = new Set({focal_ids_json});
+const SERIES       = {series_json};
 const FIELD_COLORS = {field_colors_json};
 const ROLE_COLOR   = {{
   project_paper:    "#EF553B",
@@ -3275,7 +3371,25 @@ let useField = false;
 let yearLo = YEAR_MIN, yearHi = YEAR_MAX;
 let _visRoles = {{ cites_project: true, cited_by_project: true, d2: true }};
 
+function _links(d) {{
+  return Array.from(new Set((d.cites || []).concat(d.refd || [])));
+}}
+function nodeShape(d) {{
+  if (FOCAL_IDS.has(d.id)) return 'star';
+  if (!SERIES) return 'ellipse';
+  const c = (d.cites || []).length > 0, r = (d.refd || []).length > 0;
+  return c && r ? 'hexagon' : r ? 'round-rectangle' : 'ellipse';
+}}
+function baseLabel(n) {{
+  return (SERIES && (FOCAL_IDS.has(n.id()) || n.data('important'))) ? (n.data('label') || '') : '';
+}}
 function nodeColor(d) {{
+  if (SERIES && !useField) {{
+    if (FOCAL_IDS.has(d.id)) return SERIES.colors[d.id];
+    const c = _links(d);
+    if (c.length >= 2) return SERIES.both;
+    if (c.length === 1) return SERIES.tints[c[0]];
+  }}
   return useField ? (FIELD_COLORS[d.field] || "#b0bec5") : (ROLE_COLOR[d.role] || "#b0bec5");
 }}
 
@@ -3292,9 +3406,21 @@ const cy = cytoscape({{
         'text-margin-y': 3,
         'text-outline-color': '#f0f2f5', 'text-outline-width': 2,
         'min-zoomed-font-size': 6,
-        'shape': d => FOCAL_IDS.has(d.data('id')) ? 'star' : 'ellipse',
+        'shape': d => nodeShape(d.data()),
         'border-width': d => FOCAL_IDS.has(d.data('id')) ? 3 : 1,
         'border-color': d => FOCAL_IDS.has(d.data('id')) ? '#c0392b' : '#ccc',
+    }}}},
+    {{ selector: 'node[?important]', style: {{
+        'font-size': 11, 'z-index': 5,
+        'text-background-color': '#ffffff', 'text-background-opacity': 0.85,
+        'text-background-padding': 2, 'text-background-shape': 'roundrectangle',
+        'text-outline-width': 0,
+    }}}},
+    {{ selector: 'node[?is_focal]', style: {{
+        'font-size': 16, 'font-weight': 'bold', 'z-index': 10,
+        'text-background-color': '#ffffff', 'text-background-opacity': 0.9,
+        'text-background-padding': 3, 'text-background-shape': 'roundrectangle',
+        'text-outline-width': 0,
     }}}},
     {{ selector: 'edge', style: {{
         'width': 1, 'line-color': '#b0b8cc',
@@ -3305,15 +3431,25 @@ const cy = cytoscape({{
     {{ selector: '.dimmed', style: {{ 'opacity': 0.18 }} }},
   ],
   layout: {{ name: 'cose', animate: false, nodeRepulsion: 6000, idealEdgeLength: 80 }},
-  minZoom: 0.05, maxZoom: 10,
+  minZoom: 0.05, maxZoom: 12, wheelSensitivity: 0.25,
 }});
 
 function _labelFs() {{ return 10 / Math.max(0.05, cy.zoom()); }}
-cy.on('zoom', () => {{ if (document.getElementById('tog-labels').checked) cy.nodes().style('font-size', _labelFs()); }});
+function _focalFs(n) {{ return (n && FOCAL_IDS.has(n.id()) ? 16 : 11) / Math.max(0.05, cy.zoom()); }}
+function _syncFocal() {{
+  if (!SERIES) return;
+  cy.nodes().forEach(n => {{ if (baseLabel(n)) {{ n.style('label', baseLabel(n)); n.style('font-size', _focalFs(n)); }} }});
+}}
+cy.on('zoom', () => {{
+  if (document.getElementById('tog-labels').checked) cy.nodes().style('font-size', _labelFs());
+  _syncFocal();
+}});
+cy.ready(_syncFocal);
 
 document.getElementById('tog-labels').addEventListener('change', function() {{
   if (this.checked) {{ cy.nodes().forEach(n => n.style('label', n.data('label') || '')); cy.nodes().style('font-size', _labelFs()); }}
-  else {{ cy.nodes().style('label', ''); }}
+  else {{ cy.nodes().forEach(n => n.style('label', baseLabel(n))); }}
+  _syncFocal();
 }});
 
 document.getElementById('tog-field').addEventListener('change', function() {{
@@ -3330,8 +3466,8 @@ cy.on('mouseover', 'node', function(e) {{
 }});
 cy.on('mouseout', 'node', function(e) {{
   if (!document.getElementById('tog-labels').checked) {{
-    e.target.style('label', '');
-    e.target.style('font-size', 10);
+    e.target.style('label', baseLabel(e.target));
+    e.target.style('font-size', SERIES && baseLabel(e.target) ? _focalFs(e.target) : 10);
   }}
 }});
 
@@ -3341,13 +3477,47 @@ cy.on('mouseout', 'node', function(e) {{
   }});
 }});
 
+const _layerOn = {{ d2: true }};
+let _only = null;   // null | 'c' (citing all series papers) | 'r' (cited by all)
+function _setOnly(mode) {{
+  _only = mode;
+  [['btn-cit-all', 'c'], ['btn-ref-all', 'r']].forEach(([id, m]) => {{
+    const b = document.getElementById(id);
+    if (b) b.style.background = (_only === m) ? '#F2B705' : '';
+  }});
+  applyFilters();
+  if (_only) _fitAll();
+}}
+[['btn-cit-all', 'c'], ['btn-ref-all', 'r']].forEach(([id, m]) => {{
+  const b = document.getElementById(id);
+  if (b) b.addEventListener('click', () => _setOnly(_only === m ? null : m));
+}});
+const _bsa = document.getElementById('btn-show-all');
+if (_bsa) _bsa.addEventListener('click', () => _setOnly(null));
+document.querySelectorAll('#sidebar input[data-kind]').forEach(cb => {{
+  const k = cb.dataset.kind;
+  const key = k === 'd2' ? 'd2' : k + ':' + cb.dataset.fid;
+  _layerOn[key] = true;
+  cb.addEventListener('change', () => {{ _layerOn[key] = cb.checked; applyFilters(); }});
+}});
+
 function applyFilters() {{
   cy.nodes().forEach(n => {{
     const y = n.data('year') || 0;
     const focal = FOCAL_IDS.has(n.id());
     const role  = n.data('role') || '';
     const yearOk = focal || (y >= yearLo && y <= yearHi);
-    const roleOk = focal || _visRoles[role] !== false;
+    let roleOk = focal || _visRoles[role] !== false;
+    if (SERIES && !focal) {{
+      const d = n.data(), c = d.cites || [], r = d.refd || [];
+      roleOk = (c.length || r.length)
+        ? (c.some(i => _layerOn['c:' + i]) || r.some(i => _layerOn['r:' + i]))
+        : _layerOn['d2'];
+      if (_only) {{
+        const have = _only === 'c' ? c : r;
+        roleOk = Array.from(FOCAL_IDS).every(i => have.includes(i));
+      }}
+    }}
     n.style('display', yearOk && roleOk ? 'element' : 'none');
   }});
   cy.edges().forEach(e => {{
@@ -3376,7 +3546,7 @@ document.getElementById('btn-yr-reset').addEventListener('click', function() {{
 cy.on('tap', 'node', function(e) {{
   const d = e.target.data();
   const doi_link = d.doi ? `<a class="d-doi" href="https://doi.org/${{d.doi}}" target="_blank">DOI ↗</a>` : '—';
-  const focal_badge = FOCAL_IDS.has(d.id) ? ' <span class="badge">project paper</span>' : '';
+  const focal_badge = FOCAL_IDS.has(d.id) ? ' <span class="badge">' + (SERIES ? d.label : 'project paper') + '</span>' : '';
   document.getElementById('detail').innerHTML = `
     <h3>Selected node</h3>
     <div class="d-row"><span class="d-lbl">Title</span><span class="d-val">${{d.title.slice(0,120)}}${{focal_badge}}</span></div>
@@ -3399,6 +3569,36 @@ cy.on('tap', e => {{
       '<h3>Selected node</h3><p class="hint">Click a node to see details</p>';
   }}
 }});
+
+function _zoomBy(f) {{
+  const lvl = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), cy.zoom() * f));
+  cy.animate({{ zoom: {{ level: lvl, renderedPosition: {{ x: cy.width() / 2, y: cy.height() / 2 }} }} }}, {{ duration: 150 }});
+}}
+function _fitAll() {{ cy.animate({{ fit: {{ eles: cy.nodes(':visible'), padding: 30 }} }}, {{ duration: 250 }}); }}
+function _fitTo(eles) {{ cy.animate({{ fit: {{ eles: eles, padding: 60 }} }}, {{ duration: 300 }}); }}
+document.getElementById('zc-in').addEventListener('click',  () => _zoomBy(1.6));
+document.getElementById('zc-out').addEventListener('click', () => _zoomBy(1 / 1.6));
+document.getElementById('zc-fit').addEventListener('click', _fitAll);
+cy.on('dbltap', 'node', e => _fitTo(e.target.closedNeighborhood().filter(':visible')));
+document.addEventListener('keydown', e => {{
+  if (e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+  if (e.key === '+' || e.key === '=') _zoomBy(1.6);
+  else if (e.key === '-' || e.key === '_') _zoomBy(1 / 1.6);
+  else if (e.key === '0') _fitAll();
+}});
+if (SERIES) {{
+  const zc = document.getElementById('zc');
+  FOCAL_IDS.forEach(id => {{
+    const n = cy.getElementById(id);
+    if (!n.length) return;
+    const b = document.createElement('button');
+    b.className = 'jump'; b.textContent = n.data('label');
+    b.style.borderLeftColor = SERIES.colors[id];
+    b.title = 'Zoom to ' + n.data('title');
+    b.addEventListener('click', () => _fitTo(n.closedNeighborhood().filter(':visible')));
+    zc.appendChild(b);
+  }});
+}}
 
 function runLayout(name) {{
   const opts = {{ name, animate: false }};
@@ -4006,6 +4206,39 @@ document.getElementById('help-overlay').addEventListener('click', e => {{
     print(f"  Written: {output_path}  ({os.path.getsize(output_path)//1024} KB)")
 
 
+def _top_labels(works: list) -> dict:
+    """'Surname et al. Year' for the given works, via one batched OpenAlex call."""
+    if not works:
+        return {}
+    ids = "|".join(w["id"].split("/")[-1] for w in works)
+    surnames = {}
+    try:
+        data = _get(BASE_URL, {"filter": f"openalex_id:{ids}",
+                               "select": "id,authorships", "per-page": len(works)})
+        for r in data.get("results", []):
+            a = ((r.get("authorships") or [{}])[0].get("author") or {}).get("display_name", "")
+            n = len(r.get("authorships") or [])
+            if a:
+                surnames[r["id"]] = a.split()[-1] + (" et al." if n > 1 else "")
+    except requests.RequestException:
+        pass
+    return {w["id"]: f"{surnames.get(w['id']) or (w.get('title') or '')[:24]} {w.get('year') or ''}".strip()
+            for w in works}
+
+
+def _series_label(work: dict) -> str:
+    """Short label 'Surname Year' (first author) for a focal paper."""
+    year = work.get("year") or ""
+    try:
+        data = _get(f"{BASE_URL}/{work['id'].split('/')[-1]}",
+                    {"select": "authorships"})
+        name = ((data.get("authorships") or [{}])[0].get("author") or {}).get("display_name", "")
+        surname = name.split()[-1] if name else ""
+    except requests.RequestException:
+        surname = ""
+    return f"{surname} {year}".strip() or work.get("title", "")[:20]
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # MAIN
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -4032,9 +4265,19 @@ def main():
     grp.add_argument("--funder",     help="Funder name to search, e.g. 'Wellcome Trust' (funder mode)")
     grp.add_argument("--funder-id",  dest="funder_id",
                      help="OpenAlex funder URL, e.g. https://openalex.org/F126220448 (funder mode)")
+    grp.add_argument("--dois",       nargs="+", metavar="DOI",
+                     help="Two or more paper DOIs: one combined influence map with "
+                          "these papers highlighted (series mode)")
     grp.add_argument("--nct",        help="ClinicalTrials.gov NCT ID (project mode)")
     grp.add_argument("--award-id",  dest="award_id",
                      help="Grant award ID as in OpenAlex, e.g. 312090 (project mode)")
+
+    ap.add_argument("--name", default=None,
+                    help="Series mode: title of the combined map")
+    ap.add_argument("--label-top", type=int, default=12, dest="label_top",
+                    help="Series mode: permanently label the N most-cited papers (default 12)")
+    ap.add_argument("--labels", nargs="+", default=None,
+                    help="Series mode: short label per DOI (default: 'Surname Year')")
 
     # Extra project source: allow both --nct and --award-id together
     ap.add_argument("--also-nct",      dest="also_nct",
@@ -4078,11 +4321,12 @@ def main():
     author_mode  = bool(args.author or args.author_id)
     funder_mode  = bool(args.funder or args.funder_id)
     project_mode = bool(args.nct or args.award_id)
+    series_mode  = bool(args.dois)
 
     cfg_prefix = cfg.get("prefix", "")
     # In author/project/funder mode, corpus is opt-in: only use config prefix when
     # the user explicitly passed --data-dir or --prefix.
-    if (author_mode or project_mode or funder_mode) and not args.data_dir and not args.prefix:
+    if (author_mode or project_mode or funder_mode or series_mode) and not args.data_dir and not args.prefix:
         cfg_prefix = ""
     data_dir   = (args.data_dir or
                   (os.path.join(DEFAULT_DATA_BASE, args.prefix or cfg_prefix)
@@ -4247,6 +4491,55 @@ def main():
 
         print(f"\nOutput: {out_dir}/")
         print("  funder_influence.html — global funder influence (OpenAlex crawl)")
+        return
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # SERIES MODE  (--dois A B …): combined influence map of several papers
+    # ══════════════════════════════════════════════════════════════════════════
+    if series_mode:
+        if len(args.dois) < 2:
+            ap.error("--dois needs at least two DOIs (use --doi for a single paper)")
+        if len(args.dois) > len(_SERIES_COLORS):
+            ap.error(f"--dois supports at most {len(_SERIES_COLORS)} papers")
+        if args.labels and len(args.labels) != len(args.dois):
+            ap.error("--labels needs one label per DOI")
+
+        con = _open_cache(args.cache)
+        focal_works = []
+        for doi in args.dois:
+            w = _fetch_by_doi(doi, con)
+            if not w:
+                print(f"  DOI not found in OpenAlex: {doi} — aborting.")
+                con.close(); return
+            focal_works.append(w)
+            print(f"  {w['year']}  {w['cit']:>5} citations  {w['title'][:80]}")
+        labels = args.labels or [_series_label(w) for w in focal_works]
+        series = {"labels": {w["id"]: lbl for w, lbl in zip(focal_works, labels)}}
+
+        name = args.name or " + ".join(labels)
+        slug = re.sub(r"[^a-z0-9]+", "_", name[:40].lower()).strip("_")
+        out_dir = args.output_dir or os.path.join("reports", "series", slug)
+        os.makedirs(out_dir, exist_ok=True)
+
+        focal_ids_set = {w["id"] for w in focal_works}
+        print(f"Crawling series influence (depth={args.depth}) …")
+        sw, se, sr = _crawl_author(
+            focal_works, args.depth, args.max_refs, args.max_cites, con,
+            d2_seeds=args.d2_seeds)
+        role_map = {"author_paper": "project_paper", "cites_author": "cites_project",
+                    "cited_by_author": "cited_by_project"}
+        sr = {wid: role_map.get(r, r) for wid, r in sr.items()}
+        print(f"  {len(sw)} works, {len(se)} edges")
+        top = sorted((w for wid, w in sw.items() if wid not in focal_ids_set),
+                     key=lambda w: w.get("cit", 0), reverse=True)[:args.label_top]
+        series["top_labels"] = _top_labels(top)
+        project_info = {"id": " + ".join(w["doi"] for w in focal_works),
+                        "name": name, "type": "series", "description": ""}
+        _write_project_influence_html(
+            project_info, focal_ids_set, sw, se, sr,
+            os.path.join(out_dir, "series_influence.html"), series=series)
+        con.close()
+        print(f"\nOutput: {out_dir}/series_influence.html")
         return
 
     # ══════════════════════════════════════════════════════════════════════════
