@@ -47,6 +47,9 @@ def polite_get(url, params, *, session=None, mailto=MAILTO, retries=5,
             resp.raise_for_status()
             return resp.json()
         except requests.RequestException as exc:
+            status = getattr(exc.response, "status_code", 0) if isinstance(exc, requests.HTTPError) else 0
+            if 400 <= status < 500 and status != 429:
+                raise  # definitive client error (404 etc.) — retrying cannot help
             if attempt == retries:
                 raise
             wait = err_backoff ** attempt
