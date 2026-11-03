@@ -45,7 +45,8 @@ def _load_cfg(extra_dir=None):
                 return json.load(f)
         return {}
 
-    project_cfg = _read(os.path.join(os.path.dirname(__file__), "config.json")) or \
+    project_cfg = _read(os.environ.get("BIB_CONFIG", "")) or \
+                  _read(os.path.join(os.path.dirname(__file__), "config.json")) or \
                   _read("config.json")
     if extra_dir:
         local_cfg = _read(os.path.join(extra_dir, "config.json"))

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build all topics and deploy.
 # make_dashboard.py handles everything for each topic (dashboards + networks).
-# Usage: ./build_all.sh [--fetch] [--no-networks]
+# Each topic's config is passed with --config; config.json is never modified.
+# Usage: ./build_all.sh [--fetch]
 set -euo pipefail
 
 ARGS=()
@@ -30,27 +31,14 @@ configs+=("${deferred[@]}")
 echo "Build order: ${configs[*]}"
 echo
 
-original_config=""
-if [ -f config.json ]; then
-    original_config=$(cat config.json)
-fi
-
-restore_config() {
-    if [ -n "$original_config" ]; then
-        echo "$original_config" > config.json
-    fi
-}
-trap restore_config EXIT
-
 for cfg in "${configs[@]}"; do
     prefix=$(python3 -c "import json; print(json.load(open('$cfg'))['prefix'])")
     title=$(python3  -c "import json; print(json.load(open('$cfg'))['title'])")
     echo "════════════════════════════════════════"
     echo "  $title  ($prefix)"
     echo "════════════════════════════════════════"
-    cp "$cfg" config.json
-    python make_dashboard.py "${ARGS[@]+"${ARGS[@]}"}"
-    ./deploy.sh
+    python make_dashboard.py --config "$cfg" "${ARGS[@]+"${ARGS[@]}"}"
+    ./deploy.sh "$cfg"
     echo "✓ Done: $prefix"
     echo
 done

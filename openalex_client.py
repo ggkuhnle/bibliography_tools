@@ -3,6 +3,7 @@ make_influence_report.py, so politeness settings live in one place."""
 
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -35,6 +36,27 @@ def _load_api_key():
 
 
 API_KEY = _load_api_key()
+
+
+def apply_config_arg(argv=None):
+    """Honour `--config PATH` (or `--config=PATH`) on the command line.
+
+    Exports the choice as BIB_CONFIG, which every script's config loader checks
+    before config.json — so scripts launched as subprocesses use it too. Call it
+    before the first config is read.
+    """
+    argv = sys.argv if argv is None else argv
+    for i, arg in enumerate(argv):
+        if arg == "--config" and i + 1 < len(argv):
+            path = argv[i + 1]
+        elif arg.startswith("--config="):
+            path = arg.split("=", 1)[1]
+        else:
+            continue
+        if not os.path.isfile(path):
+            sys.exit(f"--config: no such file: {path}")
+        os.environ["BIB_CONFIG"] = os.path.abspath(path)
+        return
 
 
 def polite_get(url, params, *, session=None, mailto=MAILTO, retries=5,

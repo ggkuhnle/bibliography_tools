@@ -34,7 +34,7 @@ import numpy as np
 # ── Config helpers ────────────────────────────────────────────────────────────
 
 def _load_cfg():
-    for p in [os.path.join(os.path.dirname(__file__), "config.json"), "config.json"]:
+    for p in [os.environ.get("BIB_CONFIG", ""), os.path.join(os.path.dirname(__file__), "config.json"), "config.json"]:
         if os.path.exists(p):
             with open(p, encoding="utf-8") as f:
                 return json.load(f)

@@ -30,7 +30,7 @@ def _args():
 _ARGS = _args()
 
 def _load_cfg():
-    for _p in [os.path.join(os.path.dirname(__file__), "config.json"), "config.json"]:
+    for _p in [os.environ.get("BIB_CONFIG", ""), os.path.join(os.path.dirname(__file__), "config.json"), "config.json"]:
         if os.path.exists(_p):
             with open(_p, encoding="utf-8") as _f:
                 return _json.load(_f)

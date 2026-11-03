@@ -4,7 +4,8 @@ set -euo pipefail
 OUTPUT="output"
 HOST="gunter@kuhnle.co.uk"
 
-PREFIX=$(python3 -c "import json; print(json.load(open('config.json'))['prefix'])")
+CONFIG="${1:-config.json}"
+PREFIX=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['prefix'])" "$CONFIG")
 REMOTE="${HOST}:~/misc/${PREFIX}"
 INDEX_REMOTE="${HOST}:~/misc/"
 

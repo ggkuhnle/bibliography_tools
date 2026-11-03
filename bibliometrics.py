@@ -28,12 +28,15 @@ from typing import Optional
 
 import requests
 
-from openalex_client import MAILTO, PAGE_SIZE, WORKS_URL as BASE_URL, polite_get
+from openalex_client import (MAILTO, PAGE_SIZE, WORKS_URL as BASE_URL, polite_get,
+                             apply_config_arg)
+
+apply_config_arg()   # --config PATH: select the topic config (before any config is read)
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
 def _load_config() -> dict:
-    for path in [os.path.join(os.path.dirname(__file__), "config.json"), "config.json"]:
+    for path in [os.environ.get("BIB_CONFIG", ""), os.path.join(os.path.dirname(__file__), "config.json"), "config.json"]:
         if os.path.exists(path):
             with open(path, encoding="utf-8") as fh:
                 return json.load(fh)
@@ -1486,6 +1489,10 @@ def print_summary(works: list[dict], rows: list[dict], country_tbl: list[dict], 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Retrieve UPF literature from OpenAlex and produce ranked CSV tables."
+    )
+    parser.add_argument(
+        "--config", default=None,
+        help="Topic config file to use instead of config.json.",
     )
     parser.add_argument(
         "--terms",

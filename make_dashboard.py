@@ -28,10 +28,14 @@ from plotly.subplots import make_subplots
 
 warnings.filterwarnings("ignore")
 
+from openalex_client import apply_config_arg
+
+apply_config_arg()   # --config PATH: select the topic config (before any config is read)
+
 # ── Config ────────────────────────────────────────────────────────────────────
 
 def _load_config() -> dict:
-    for path in [os.path.join(os.path.dirname(__file__), "config.json"), "config.json"]:
+    for path in [os.environ.get("BIB_CONFIG", ""), os.path.join(os.path.dirname(__file__), "config.json"), "config.json"]:
         if os.path.exists(path):
             with open(path, encoding="utf-8") as fh:
                 return json.load(fh)
@@ -49,6 +53,8 @@ def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--output-dir", default=os.path.join("output", PREFIX) if PREFIX else "output")
     p.add_argument("--data-dir", default=os.path.join("data", PREFIX) if PREFIX else "data")
+    p.add_argument("--config", default=None,
+                   help="Topic config file to use instead of config.json.")
     p.add_argument("--fetch", action="store_true",
                    help="Run bibliometrics.py first to update CSVs, then rebuild charts.")
     return p.parse_args()

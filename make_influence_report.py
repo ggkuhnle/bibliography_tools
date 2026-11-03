@@ -46,7 +46,10 @@ from typing import Optional
 # template, so the stdlib module must be imported under a different name.
 from html import escape as html_escape
 
-from openalex_client import MAILTO, PAGE_SIZE, WORKS_URL as BASE_URL, polite_get
+from openalex_client import (MAILTO, PAGE_SIZE, WORKS_URL as BASE_URL, polite_get,
+                             apply_config_arg)
+
+apply_config_arg()   # --config PATH: select the topic config (before any config is read)
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -79,7 +82,8 @@ def _load_cfg(extra_dir=None):
             with open(p, encoding="utf-8") as f:
                 return json.load(f)
         return {}
-    base = (_read(os.path.join(os.path.dirname(__file__), "config.json"))
+    base = (_read(os.environ.get("BIB_CONFIG", ""))
+            or _read(os.path.join(os.path.dirname(__file__), "config.json"))
             or _read("config.json"))
     return {**base, **(_read(os.path.join(extra_dir, "config.json")) if extra_dir else {})}
 
@@ -2378,19 +2382,26 @@ def _crawl_author(focal_works: list, depth: int, max_refs: int,
         total_bwd += len(refs)
     print(f"    {total_bwd} reference links across all author papers")
 
-    if depth >= 2:
-        # Layer 2 forward: top citers of the top-cited d1 citers
-        d1_citers = [works[wid] for wid in roles
-                     if roles[wid] == "cites_author" and wid in works]
-        top_seeds = sorted(d1_citers, key=lambda w: w.get("cit", 0), reverse=True)[:d2_seeds]
-        print(f"  layer 2 forward — {len(top_seeds)} seeds × up to {d2_seeds} citers …")
+    # Layers 2..depth forward: citers of the most-cited papers of the previous
+    # layer (d2_seeds seeds per layer, up to d2_seeds citers each), so each extra
+    # layer adds at most d2_seeds² papers.
+    prev_layer = [works[wid] for wid in roles
+                  if roles[wid] == "cites_author" and wid in works]
+    for layer in range(2, depth + 1):
+        top_seeds = sorted(prev_layer, key=lambda w: w.get("cit", 0), reverse=True)[:d2_seeds]
+        if not top_seeds:
+            break
+        print(f"  layer {layer} forward — {len(top_seeds)} seeds × up to {d2_seeds} citers …")
+        new_layer = []
         for seed in top_seeds:
             for w in _fetch_citers(seed["id"], con, d2_seeds):
                 if w["id"] not in works:
                     works[w["id"]] = w
                     roles.setdefault(w["id"], "d2")
+                    new_layer.append(w)
                 edges_set.add((w["id"], seed["id"]))
-
+        print(f"    +{len(new_layer)} new papers")
+        prev_layer = new_layer
 
     # Cross-edges within known works — the citing work must not predate the
     # cited reference (guards against OpenAlex referenced_works errors and
@@ -4272,6 +4283,8 @@ def main():
     grp.add_argument("--award-id",  dest="award_id",
                      help="Grant award ID as in OpenAlex, e.g. 312090 (project mode)")
 
+    ap.add_argument("--config", default=None,
+                    help="Topic config file to use instead of config.json")
     ap.add_argument("--name", default=None,
                     help="Series mode: title of the combined map")
     ap.add_argument("--label-top", type=int, default=12, dest="label_top",
