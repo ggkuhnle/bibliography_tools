@@ -6,3 +6,4 @@ plotly>=5.10
 kaleido>=0.2
 python-louvain>=0.16
 matplotlib>=3.6
+scipy>=1.9 

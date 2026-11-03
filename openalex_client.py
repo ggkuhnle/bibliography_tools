@@ -2,7 +2,9 @@
 make_influence_report.py, so politeness settings live in one place."""
 
 import logging
+import os
 import time
+from pathlib import Path
 
 import requests
 
@@ -12,6 +14,27 @@ WORKS_URL = f"{API_BASE}/works"
 PAGE_SIZE = 200          # OpenAlex max per-cursor page
 
 _log = logging.getLogger("openalex")
+
+
+def _load_api_key():
+    """OPENALEX_API_KEY from the environment, else from .env beside this file.
+
+    OpenAlex requires a free key for cursor paging past the first page
+    (https://openalex.org/settings/api).
+    """
+    key = os.environ.get("OPENALEX_API_KEY", "").strip()
+    if key:
+        return key
+    env_file = Path(__file__).with_name(".env")
+    if env_file.is_file():
+        for line in env_file.read_text().splitlines():
+            name, _, value = line.partition("=")
+            if name.strip() == "OPENALEX_API_KEY":
+                return value.strip().strip("\"'")
+    return ""
+
+
+API_KEY = _load_api_key()
 
 
 def polite_get(url, params, *, session=None, mailto=MAILTO, retries=5,
@@ -27,7 +50,12 @@ def polite_get(url, params, *, session=None, mailto=MAILTO, retries=5,
     which signals the daily quota reset — callers can checkpoint and exit.
     """
     getter = session.get if session is not None else requests.get
-    params = {**params, "mailto": mailto}
+    if not API_KEY:
+        raise RuntimeError(
+            "OPENALEX_API_KEY not set. Get a free key at "
+            "https://openalex.org/settings/api and add it to .env "
+            "(OPENALEX_API_KEY=...) or export it.")
+    params = {**params, "mailto": mailto, "api_key": API_KEY}
     for attempt in range(1, retries + 1):
         try:
             resp = getter(url, params=params, timeout=timeout)
