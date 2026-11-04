@@ -79,13 +79,16 @@ def node_radius(cit):
     return 1.2 + 0.8 * math.log1p(cit or 0)
 
 
-def place_nodes(items, unit, x_slot, side_sign, placed, y_start, slot_units=lambda yr: 1):
+def place_nodes(items, unit, x_slot, side_sign, placed, y_start, slot_units=lambda yr: 1,
+                max_half=None):
     """Greedy packing: each item (id, year, radius) goes in its year slot, at the
     smallest |y| that avoids every circle already placed. Returns {id: (x, y)}."""
     out = {}
     for wid, year, r in items:
         centre = x_slot(year)
         half = max(0.0, unit * slot_units(year) * 0.46 - r)
+        if max_half is not None:
+            half = min(half, max(0.0, max_half - r))
         step = max(0.6, r * 0.7)
         offsets = [0.0]
         k = 1
@@ -144,17 +147,58 @@ def short_name(name):
     return split_name(name)[1]
 
 
-def fmt_authors(names, n_total):
-    """['Given Surname', ...] -> 'Surname G, Surname H, et al.' (first three);
-    organisations are shown by name."""
+def fmt_authors(names, n_total, limit=3):
+    """['Given Surname', ...] -> 'Surname G, Surname H, et al.' (first `limit` names);
+    organisations are shown by name. 'et al.' is added if n_total exceeds the names shown."""
     out = []
-    for a in names[:3]:
+    for a in names[:limit]:
         if is_org(a):
             out.append(a.strip())
             continue
         given, sur = split_name(a)
         out.append(f"{sur} {''.join(g[0] for g in given if g[:1].isalpha())}".strip())
-    return ", ".join(out) + (", et al." if n_total > 3 else "")
+    return ", ".join(out) + (", et al." if n_total > min(limit, len(names)) else "")
+
+
+def fetch_full_authors(ids, cache_path):
+    """{work id: [every author's display name, up to OpenAlex's 100]} for the given works
+    (used for full citations), cached in the same JSON file as fetch_authors."""
+    try:
+        with open(cache_path) as fh:
+            cache = json.load(fh)
+    except (OSError, ValueError):
+        cache = {}
+    need = [i for i in ids if "all:" + i not in cache]
+    for k in range(0, len(need), 25):
+        batch = need[k:k + 25]
+        try:
+            data = mir._get(mir.BASE_URL, {
+                "filter": "openalex_id:" + "|".join(i.split("/")[-1] for i in batch),
+                "select": "id,authorships", "per-page": 25})
+        except Exception as exc:
+            print(f"  (full author lookup failed: {exc})")
+            break
+        for r in data.get("results", []):
+            cache["all:" + r["id"]] = [(a.get("author") or {}).get("display_name", "")
+                                       for a in (r.get("authorships") or [])]
+    try:
+        with open(cache_path, "w") as fh:
+            json.dump(cache, fh)
+    except OSError:
+        pass
+    return {i: cache["all:" + i] for i in ids if "all:" + i in cache}
+
+
+def full_citation(w, names, with_doi=True, max_authors=6):
+    """'Surname G, Surname H, ... (Year) Title. Journal. https://doi.org/...'"""
+    au = fmt_authors(names, len(names), limit=max_authors)
+    head = f"{au} ({w.get('year')})" if au else f"({w.get('year')})"
+    out = f"{head} {(w.get('title') or '').strip().rstrip('.')}."
+    if w.get("journal"):
+        out += f" {w['journal']}."
+    if with_doi and w.get("doi"):
+        out += f" https://doi.org/{w['doi']}"
+    return out
 
 
 def author_label(names, n_total, year):
@@ -208,7 +252,9 @@ HTML_TEMPLATE = r"""<!doctype html>
 :root{--ink:#222;--mute:#777;--bg:#fff}
 body{margin:0;font:14px/1.4 system-ui,-apple-system,"Segoe UI",Arial,sans-serif;color:var(--ink);background:var(--bg)}
 main{max-width:1280px;margin:0 auto;padding:16px}
-h1{font-size:18px;margin:0 0 4px}
+h1{font-size:16px;font-weight:600;line-height:1.4;margin:0 0 6px}
+.cit{display:block;margin-bottom:3px}
+h1 a{font-weight:400;color:#0072B2;word-break:break-all}
 .sub{color:var(--mute);margin:0 0 10px;font-size:13px}
 .bar{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;margin:8px 0}
 .chip{display:inline-flex;align-items:center;gap:6px;cursor:pointer;user-select:none;font-size:13px}
@@ -227,7 +273,7 @@ svg text{font-family:inherit}
 .m{color:var(--mute)}
 .foot{color:var(--mute);font-size:12px;margin-top:8px}
 </style></head><body><main>
-<h1>__TITLE__</h1>
+<h1>__HEADING__</h1>
 <p class="sub">__SUB__</p>
 <div class="bar" id="legend"></div>
 <div class="bar"><input type="search" id="q" placeholder="Find author, title, journal, year&hellip;">
@@ -440,10 +486,23 @@ def static_markup(d):
     return "".join(out)
 
 
-def write_html(path, *, title, sub, foot, data):
-    """Self-contained interactive version of the figure (no external requests)."""
+def write_html(path, *, title, sub, foot, data, heading=None):
+    """Self-contained interactive version of the figure (no external requests).
+    heading: list of full citations shown as the page heading (default: the title)."""
+    from html import escape
+    if heading:
+        parts = []
+        for c in heading:
+            m = re.search(r"\s*(https://doi\.org/\S+)$", c)
+            body = escape(c[:m.start()] if m else c)
+            link = f' <a href="{escape(m.group(1))}" target="_blank">{escape(m.group(1))}</a>' if m else ""
+            parts.append(f'<span class="cit">{body}{link}</span>')
+        head_html = "".join(parts)
+    else:
+        head_html = escape(title)
+    title, sub, foot = escape(title), escape(sub), escape(foot)
     blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
-    html = (HTML_TEMPLATE.replace("__TITLE__", title).replace("__SUB__", sub)
+    html = (HTML_TEMPLATE.replace("__HEADING__", head_html).replace("__TITLE__", title).replace("__SUB__", sub)
             .replace("__FOOT__", foot).replace("__W__", str(data["W"])).replace("__H__", str(data["H"]))
             .replace("__STATIC__", static_markup(data)).replace("__DATA__", blob))
     with open(path, "w", encoding="utf-8") as fh:
@@ -456,7 +515,10 @@ def main():
                     help="One DOI (single paper) or up to four (series)")
     ap.add_argument("--labels", nargs="+", default=None,
                     help="Short label per DOI (default: 'Surname Year')")
-    ap.add_argument("--title", default=None, help="Optional title (default: none, for the caption)")
+    ap.add_argument("--title", default=None,
+                    help="Title above the plot: any text, or 'citation' for the full citation(s) of the "
+                         "focal paper(s). Default: none in the print figure (use the caption); the "
+                         "interactive HTML always shows the full citation(s) unless --title is text")
     ap.add_argument("--depth", type=int, default=1,
                     help="1 = direct citers (default); 2 adds second-step citers (citers of citers) in grey")
     ap.add_argument("--depth-cited", type=int, default=1, dest="depth_cited",
@@ -487,6 +549,10 @@ def main():
     ap.add_argument("--stack-cap", type=int, default=25, dest="stack_cap",
                     help="Years with more works than this on one side get proportionally wider columns "
                          "so stacks stay short (default 25; 0 = uniform year widths)")
+    ap.add_argument("--min-aspect", type=float, default=0.6, dest="min_aspect",
+                    help="Minimum height/width of the plot area (default 0.6), and a third of it "
+                         "for each populated band. A flat figure (few years, short stacks) is "
+                         "made taller by narrowing its stacks; 0 turns this off")
     ap.add_argument("--fix-year", nargs="+", default=[], dest="fix_year", metavar="KEY=YEAR",
                     help="Correct a mis-dated work: KEY is an OpenAlex id (W123...) or a title "
                          "fragment, e.g. --fix-year W1568390176=1965")
@@ -650,56 +716,86 @@ def main():
     W = args.width_mm / 25.4 * 72
     left, right = 0.055, 0.945
     plot_w = W * (right - left)
-    # Crowded years get wider columns (so stacks stay readable): a slot is widened
-    # to ceil(works on its busier side / --stack-cap) year-widths, up to 10.
     from collections import Counter
     cnt = Counter()
     for side, ids in (("u", upper_direct + second), ("l", lower + second_lo)):
         for wid in ids:
             cnt[(year_of(keep[wid]), side)] += 1
-    slot_w = {}
-    for yr in range(y0, y1 + 1):
-        busy = max(cnt[(yr, "u")], cnt[(yr, "l")])
-        slot_w[yr] = 1 if not args.stack_cap else min(10, max(1, math.ceil(busy / args.stack_cap)))
-    slot_left, acc = {}, 0
-    for yr in range(y0, y1 + 1):
-        slot_left[yr] = acc
-        acc += slot_w[yr]
-    total_slots = acc
-    unit = plot_w / total_slots
-    total_w = total_slots * unit
-    slot_units = lambda yr: slot_w[yr]
-    x_slot = lambda yr: (slot_left[yr] + slot_w[yr] / 2.0) * unit
-
     r_focal = 11.0
     strip = r_focal + 3
-    placed_up, placed_lo = [], []
-    for fid in focal_ids:
-        x = x_slot(year_of(works[fid]))
-        placed_up.append((x, 0.0, r_focal))
-        placed_lo.append((x, 0.0, r_focal))
-
-    def items(ids):
-        return sorted(((wid, year_of(keep[wid]), node_radius(keep[wid].get("cit"))) for wid in ids),
-                      key=lambda t: -t[2])
-
-    pos = {}
     gap = 8.0                            # clear strip either side of the axis for series labels
-    pos.update(place_nodes(items(upper_direct), unit, x_slot, +1, placed_up, gap, slot_units))
-    pos.update(place_nodes(items(lower), unit, x_slot, -1, placed_lo, gap, slot_units))
-    pos.update(place_nodes(items(second), unit, x_slot, +1, placed_up, gap, slot_units))
-    pos.update(place_nodes(items(second_lo), unit, x_slot, -1, placed_lo, gap, slot_units))
-    for fid in focal_ids:
-        pos[fid] = (x_slot(year_of(works[fid])), 0.0)
 
-    top = max([abs(p[1]) + node_radius(keep[w].get("cit")) for w, p in pos.items()
-               if p[1] >= 0] + [strip])
-    bot = max([abs(p[1]) + node_radius(keep[w].get("cit")) for w, p in pos.items()
-               if p[1] < 0] + [strip])
+    def layout(stack_cap, max_half):
+        """Column widths and node positions. Crowded years get wider columns (a slot is
+        widened to ceil(works on its busier side / stack_cap) year-widths, up to 10);
+        max_half limits how far a stack may spread sideways within its slot."""
+        L = {}
+        slot_w = {}
+        for yr in range(y0, y1 + 1):
+            busy = max(cnt[(yr, "u")], cnt[(yr, "l")])
+            slot_w[yr] = 1 if not stack_cap else min(10, max(1, math.ceil(busy / stack_cap)))
+        slot_left, acc = {}, 0
+        for yr in range(y0, y1 + 1):
+            slot_left[yr] = acc
+            acc += slot_w[yr]
+        unit_ = plot_w / acc
+        xs = lambda yr: (slot_left[yr] + slot_w[yr] / 2.0) * unit_
+        su = lambda yr: slot_w[yr]
+        up_, lo_ = [], []
+        for fid in focal_ids:
+            x = xs(year_of(works[fid]))
+            up_.append((x, 0.0, r_focal))
+            lo_.append((x, 0.0, r_focal))
+
+        def items(ids):
+            return sorted(((wid, year_of(keep[wid]), node_radius(keep[wid].get("cit"))) for wid in ids),
+                          key=lambda t: -t[2])
+        pos_ = {}
+        pos_.update(place_nodes(items(upper_direct), unit_, xs, +1, up_, gap, su, max_half))
+        pos_.update(place_nodes(items(lower), unit_, xs, -1, lo_, gap, su, max_half))
+        pos_.update(place_nodes(items(second), unit_, xs, +1, up_, gap, su, max_half))
+        pos_.update(place_nodes(items(second_lo), unit_, xs, -1, lo_, gap, su, max_half))
+        for fid in focal_ids:
+            pos_[fid] = (xs(year_of(works[fid])), 0.0)
+        top_ = max([abs(p[1]) + node_radius(keep[w].get("cit")) for w, p in pos_.items()
+                    if p[1] >= 0] + [strip])
+        bot_ = max([abs(p[1]) + node_radius(keep[w].get("cit")) for w, p in pos_.items()
+                    if p[1] < 0] + [strip])
+        L.update(slot_w=slot_w, slot_left=slot_left, total_slots=acc, unit=unit_, x_slot=xs,
+                 slot_units=su, pos=pos_, top=top_, bot=bot_)
+        L["aspect"] = (top_ + bot_ + 20) / plot_w
+        # shortest populated band, relative to the plot width
+        bands = ([top_] if (upper_direct or second) else []) + ([bot_] if (lower or second_lo) else [])
+        L["band"] = min(bands) / plot_w if bands else 1.0
+        return L
+
+    # Preferred layout first. If the figure comes out too flat (few years, so every
+    # stack lies in one wide row), switch to even columns and let stacks grow upwards by
+    # narrowing how far they may spread sideways, until the plot reaches --min-aspect.
+    flat = lambda L_: L_["aspect"] < args.min_aspect or L_["band"] < args.min_aspect / 3
+    L = layout(args.stack_cap, None)
+    if not args.height_mm and flat(L):
+        for mh in (None, 40, 28, 20, 14, 10, 7, 5, 3):
+            L = layout(0, mh)
+            if not flat(L):
+                break
+    slot_w, slot_left, total_slots, unit = L["slot_w"], L["slot_left"], L["total_slots"], L["unit"]
+    x_slot, slot_units, pos, top, bot = L["x_slot"], L["slot_units"], L["pos"], L["top"], L["bot"]
+    total_w = total_slots * unit
 
     pad_top, pad_bot = 10, 10            # breathing room at the ends of the stacks
     bottom_pt = 26 + leg_h + (12 + 8.5 * math.ceil(args.label_top / 2) if args.label_top else 0)                       # tick labels + legend
-    top_pt    = 30 if args.title else 10
+    import textwrap
+    fullnames = fetch_full_authors([w["id"] for w in focal_works], author_cache)
+    fcit = [full_citation(w, fullnames.get(w["id"], [])) for w in focal_works]
+    if args.title == "citation":
+        wrap_w = max(40, int(W / 3.9))
+        title_lines = [ln for i, c in enumerate(fcit)
+                       for ln in textwrap.wrap((f"{i + 1}. " if len(fcit) > 1 else "") + c, wrap_w,
+                                               subsequent_indent="    " if len(fcit) > 1 else "")]
+    else:
+        title_lines = [args.title] if args.title else []
+    top_pt    = 12 + 10 * len(title_lines) if title_lines else 10
     ax_h = top + bot + pad_top + pad_bot           # 1 data unit = 1 pt, so circles stay round
     H = (args.height_mm / 25.4 * 72) if args.height_mm else ax_h + bottom_pt + top_pt
 
@@ -851,8 +947,11 @@ def main():
                  ("Works linked to most series papers" if args.label_by == "links" else "Most-cited works") + " (total citations in brackets)", fontsize=6.3,
                  color="#777777", style="italic", ha="left", va="bottom")
 
-    if args.title:
-        fig.text(0.055, 0.975, args.title, fontsize=9.5, fontweight="bold", color=INK, ha="left", va="top")
+    if args.title == "citation":
+        for i, ln in enumerate(title_lines):
+            fig.text(left, 1 - (6 + 10 * i) / H, ln, fontsize=7, color=INK, ha="left", va="top")
+    elif args.title:
+        fig.text(left, 1 - 6 / H, args.title, fontsize=9.5, fontweight="bold", color=INK, ha="left", va="top")
 
     # legend: colours + size key
     handles = []
@@ -886,7 +985,7 @@ def main():
                borderaxespad=0.1, labelspacing=0.3)
     fig.add_artist(leg1)
 
-    slug = re.sub(r"[^a-z0-9]+", "_", (args.title or re.sub(r" (et al\.|&)", "", " ".join(labels))).lower()).strip("_")[:40]
+    slug = re.sub(r"[^a-z0-9]+", "_", (args.title if args.title not in (None, "citation") else re.sub(r" (et al\.|&)", "", " ".join(labels))).lower()).strip("_")[:40]
     out_dir = args.out_dir or os.path.join("reports", "figures", slug)
     os.makedirs(out_dir, exist_ok=True)
     for ext in args.formats:
@@ -964,9 +1063,13 @@ def main():
             "showUp": show_up, "showLo": show_lo,
             "sizes": [f"{c:,}" for c in (10, 100, 1000)],
         }
-        title_txt = args.title or "Citation influence of " + " and ".join(labels)
+        if args.title and args.title != "citation":
+            title_txt, heading = args.title, None
+        else:
+            title_txt = " | ".join(c.replace("https://doi.org/", "doi:") for c in fcit)
+            heading = fcit
         write_html(os.path.join(out_dir, "influence_figure.html"),
-                   title=title_txt,
+                   title=title_txt, heading=heading,
                    sub=("Papers " + " and ".join(
                        (["citing (above the line)"] if show_up else []) +
                        (["cited by (below the line)"] if show_lo else [])) + " " +

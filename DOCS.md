@@ -1,7 +1,8 @@
-# Bibliometrics Pipeline — Full Reference
+# Bibliography Tools — Full Reference
 
 This document describes every script, configuration option, output file, and
-operational detail. For a quick start see [README.md](README.md).
+operational detail of the repository: topic dashboards, influence maps and
+publication figures. For a quick start see [README.md](README.md).
 
 ---
 
@@ -17,11 +18,13 @@ operational detail. For a quick start see [README.md](README.md).
      - [Author mode](#author-mode)
      - [Funder mode](#funder-mode)
      - [Project mode](#project-mode-nct--grant)
+     - [Series mode](#series-mode)
      - [Shared options](#shared-options)
    - 4.3 [make_influence_pdf.py](#43-make_influence_pdfpy)
    - 4.4 [bibliometrics.py](#44-bibliometricspy)
    - 4.5 [build_all.sh](#45-build_allsh)
    - 4.6 [deploy.sh](#46-deploysh)
+   - 4.7 [make_influence_figure.py](#47-make_influence_figurepy)
 5. [Sub-scripts (scripts/)](#5-sub-scripts-scripts)
    - 5.1 [make_citation_network.py](#51-make_citation_networkpy)
    - 5.2 [make_interactive_network.py](#52-make_interactive_networkpy)
@@ -41,6 +44,9 @@ operational detail. For a quick start see [README.md](README.md).
 12. [Syncing between machines](#12-syncing-between-machines)
 13. [Data source and caveats](#13-data-source-and-caveats)
 14. [Requirements](#14-requirements)
+15. [OpenAlex API key](#15-openalex-api-key)
+16. [Recipes](#16-recipes)
+17. [Troubleshooting](#17-troubleshooting)
 
 ---
 
@@ -67,14 +73,19 @@ build_all.sh  ──loops over config/config.json.*──▶  make_dashboard.py
                                                     deploy.sh
                                                     (rsync to server)
 
+Shared:   openalex_client.py — all HTTP (API key, polite pool, retries) and the --config handling
+
 Standalone tools (not called by make_dashboard):
-  make_influence_report.py — paper / author / funder / project: corpus + global influence map
+  make_influence_report.py — paper / series / author / funder / project: corpus + global influence map
+  make_influence_figure.py — publication figure (PDF/SVG/PNG) + interactive HTML for one paper or a series
   make_influence_pdf.py    — A3 print-quality PDF from any *_influence.html
   scripts/make_author_report.py  — per-author profile (corpus only)
   scripts/make_network_pdf.py    — print-ready PDF of citation network
 ```
 
-`make_dashboard.py` is the sole orchestrator for field-level analysis. It calls
+The standalone influence tools share one crawl (`_crawl_author` in
+`make_influence_report.py`) and one SQLite cache, so a paper crawled for a map is free to
+draw as a figure. `make_dashboard.py` is the sole orchestrator for field-level analysis. It calls
 each sub-script via `subprocess.run`, so every sub-script can also be invoked
 independently to regenerate a single output.
 
@@ -85,10 +96,13 @@ independently to regenerate a single output.
 ```
 bibliography_tools/
 │
-├── config.json                 # active topic config — written by build_all.sh
+├── config.json                 # default topic config (used when no --config / BIB_CONFIG is given)
+├── .env                        # OPENALEX_API_KEY (git-ignored)
 │
 ├── make_dashboard.py           # main entry point
-├── make_influence_report.py    # paper or author: corpus network + global influence (standalone)
+├── make_influence_report.py    # paper / series / author / funder / project: corpus network + global influence
+├── make_influence_figure.py    # publication figure (PDF/SVG/PNG) + interactive HTML
+├── openalex_client.py          # shared HTTP helpers, API key, --config handling
 ├── make_influence_pdf.py       # A3 print-quality PDF from any *_influence.html (standalone)
 ├── bibliometrics.py            # OpenAlex data retrieval
 ├── build_all.sh                # multi-topic build + deploy loop
@@ -108,7 +122,8 @@ bibliography_tools/
 │   └── aliases.json            #   author deduplication overrides
 │
 ├── cache/                      # ── Caches (not git-tracked) ───────────────
-│   └── influence_cache.sqlite  #   SQLite cache for make_influence_report.py
+│   ├── influence_cache.sqlite  #   SQLite crawl cache (influence maps and figures)
+│   └── figure_authors.json     #   author names fetched for figure labels, citations and tooltips
 │
 ├── scripts/                    # ── Sub-scripts ─────────────────────────────
 │   ├── make_citation_network.py
@@ -137,7 +152,9 @@ bibliography_tools/
 ├── reports/                    # Influence reports — selectively committed to git
 │   ├── authors/{slug}/         #   author_corpus.html, author_influence.html
 │   ├── funders/{slug}/         #   funder_influence.html, funder_corpus.html
-│   └── projects/{slug}/        #   project_influence.html, project_corpus.html
+│   ├── projects/{slug}/        #   project_influence.html, project_corpus.html
+│   ├── series/{slug}/          #   series_influence.html (combined map of several papers)
+│   └── figures/{slug}/         #   influence_figure.pdf / .svg / .png / .html
 │
 └── notebooks/                  # Jupyter notebooks for exploratory work
 ```
@@ -146,10 +163,29 @@ bibliography_tools/
 
 ## 3. Configuration
 
-### Active config: `config.json`
+### Choosing a config
 
-The file read at runtime by every script. `build_all.sh` copies a saved topic
-config here before each build and restores the original on exit.
+Every script that reads a topic config (`make_dashboard.py`, `bibliometrics.py`,
+`make_influence_report.py`, the sub-scripts) resolves it in this order:
+
+1. `--config PATH` on the command line (applied before anything else is read and inherited by
+   the sub-scripts `make_dashboard.py` launches);
+2. the `BIB_CONFIG` environment variable (this is how `--config` reaches subprocesses);
+3. `config.json` beside the script;
+4. `config.json` in the current directory.
+
+```bash
+python make_dashboard.py --config config/config.json.flav --fetch
+BIB_CONFIG=config/config.json.upf python bibliometrics.py
+```
+
+Nothing copies or overwrites `config.json`, so several topics can be built in turn (or
+concurrently) without interfering. `make_influence_figure.py` and the series mode of
+`make_influence_report.py` need no topic config at all.
+
+### Config file format
+
+A topic file looks like this:
 
 ```json
 {
@@ -178,12 +214,7 @@ config here before each build and restores the original on exit.
 One file per topic. The file extension (e.g. `.upf`, `.flav`) has no semantic
 meaning — it is just a naming convention.
 
-To switch topics manually:
-
-```bash
-cp config/config.json.flav config.json
-python make_dashboard.py --fetch
-```
+To build a topic: `python make_dashboard.py --config config/config.json.flav --fetch`.
 
 To add a new topic, create a new file and run `build_all.sh`:
 
@@ -219,6 +250,7 @@ python make_dashboard.py --data-dir path    # read CSVs from a custom directory
 | `--fetch` | off | Run `bibliometrics.py` first to download/update data |
 | `--output-dir` | `output/{prefix}` | Directory for generated HTML and PNG |
 | `--data-dir` | `data/{prefix}` | Directory containing CSV data files |
+| `--config` | `config.json` | Topic config to use (see [section 3](#3-configuration)) |
 
 **What it builds:**
 
@@ -254,6 +286,8 @@ Both sections run by default. Use `--no-corpus` or `--no-influence` to skip one.
 
 - Year-range slider to filter nodes by publication year
 - Layer toggles to show/hide citing papers (n=1), cited papers, and second-hop papers (n=2)
+  (series mode: separate Citing / Cited by toggles per paper)
+- Zoom controls, double-click to zoom, node size by citations and labels on the most-cited works
 - Hover to reveal node labels
 - Single click on a node highlights its direct neighbourhood; background click resets
 - Detail panel shows title, year, journal, and citation count for the selected node
@@ -432,6 +466,46 @@ distinguish it from the dark-design author and funder maps.
 
 Layer order in the legend: cited (references) → citing n=1 → citing n=2.
 
+#### Series mode
+
+**Purpose:** one combined influence map for **two or more papers** that belong together
+(for example a paper and its update), with the papers labelled prominently. It works from the
+DOIs alone: it does not read `config.json`, a topic config or any downloaded corpus, so
+`--config` has no effect here.
+
+```bash
+python make_influence_report.py \
+    --dois 10.1016/j.mam.2010.09.008 10.1016/j.mam.2018.02.001 \
+    --name "MAM #1 and #2" --depth 2 --max-cites 200
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--dois DOI [DOI …]` | — | Two or more DOIs (this selects series mode) |
+| `--name` | built from the labels | Title of the combined map |
+| `--labels L [L …]` | `Surname Year` | Short label per DOI, in the same order |
+| `--label-top N` | 12 | Permanently label the N most-cited papers on the map |
+| `--depth`, `--max-cites`, `--max-refs`, `--d2-seeds` | see shared options | Crawl size, as in the other modes |
+
+**Output:** `reports/series/{slug}/series_influence.html`.
+
+**What the map shows.** Every work is coloured by which series paper(s) it is linked to
+(a separate colour per paper, one shared colour for works linked to several) and sized by
+the logarithm of its citations. Node shape and colour together show the role (citing, cited, further step). Controls:
+
+- per-paper **Citing** and **Cited by** layer toggles, plus **Citing all**, **Cited by all**
+  and **Show all** buttons;
+- year-range slider;
+- zoom buttons, double-click to zoom, per-paper "jump to" buttons and keyboard shortcuts;
+- hover for a label, click a node to highlight its neighbourhood and open its details.
+
+Edges are stored as (citing, cited) and drawn so arrows point from cited to citing (the
+direction of influence); the map prints this convention in its legend.
+
+> **Tip.** `--depth N` takes the `--d2-seeds` most-cited works of each layer as seeds for the
+> next one, so each extra layer adds at most `d2-seeds²` works. Depth 5 with the default 15
+> seeds is already large; keep `--max-cites` modest if the HTML becomes slow.
+
 #### Shared options
 
 **Corpus options:**
@@ -440,6 +514,7 @@ Layer order in the legend: cited (references) → citing n=1 → citing n=2.
 |------|---------|-------------|
 | `--data-dir` | `data/{prefix}` | Directory containing CSV data (`bibliometrics.py` output) |
 | `--prefix` | from config | Topic prefix |
+| `--config` | `config.json` | Topic config to use (see [section 3](#3-configuration)) |
 | `--corpus-size` | 2000 | Max corpus nodes in the full graph |
 | `--max-ego` | 80 | Max direct neighbours shown |
 | `--no-llm` | off | Skip Ollama LLM commentary (paper mode only) |
@@ -464,7 +539,12 @@ Layer order in the legend: cited (references) → citing n=1 → citing n=2.
 > trimmed — `--max-cites` and `--max-refs` control volume directly at crawl time.
 > Reduce these flags (or `--d2-seeds`) if the output HTML is too large to load comfortably.
 > Clearing `cache/influence_cache.sqlite` is only needed when you want to re-fetch data
-> that has been updated upstream in OpenAlex, not when changing these flags.
+> that has been updated upstream in OpenAlex, not when changing these flags: a cached citer
+> list is reused only if it is as long as you ask for or covers about 90 % of the paper's
+> citations, and otherwise refetched (see [section 11](#11-caches)).
+>
+> `--depth N` crawls layers 2…N; each layer takes the `--d2-seeds` most-cited works of the
+> previous layer as seeds and adds at most `d2-seeds²` works.
 
 ---
 
@@ -596,9 +676,9 @@ author IDs are merged before any aggregation.
 
 ### 4.5 `build_all.sh`
 
-**Purpose:** Loops over every saved topic config in `config/`, swaps it into
-`config.json`, runs `make_dashboard.py`, then calls `deploy.sh`. Flavonoid is
-always built last (it is the largest dataset).
+**Purpose:** Loops over every saved topic config in `config/config.json.*`, builds each with
+`make_dashboard.py --config` and deploys it with `deploy.sh`. The `flavonoid` topic is built
+last (it is the largest dataset). `config.json` is never modified.
 
 ```bash
 ./build_all.sh           # build and deploy all topics
@@ -609,8 +689,8 @@ always built last (it is the largest dataset).
 |------|-------------|
 | `--fetch` | Passed through to `make_dashboard.py` — triggers a data fetch for each topic |
 
-The original `config.json` is restored on exit (even if the script fails), via
-a `trap restore_config EXIT` handler.
+`--fetch` needs an [OpenAlex API key](#15-openalex-api-key). Deployment needs SSH access to
+the server (see 4.6).
 
 ---
 
@@ -620,12 +700,127 @@ a `trap restore_config EXIT` handler.
 updates the shared landing page.
 
 ```bash
-./deploy.sh
+./deploy.sh [CONFIG]            # CONFIG defaults to config.json
+./deploy.sh config/config.json.upf
 ```
 
-Reads `config.json` to determine the prefix. Copies:
+Reads the `prefix` from the given config file. Copies:
 - `output/{prefix}/` → `gunter@kuhnle.co.uk:~/misc/{prefix}/`
-- `server_index.html` → `gunter@kuhnle.co.uk:~/misc/index.html`
+- `deploy/server_index.html` → `gunter@kuhnle.co.uk:~/misc/index.html`
+
+---
+
+### 4.7 `make_influence_figure.py`
+
+**Purpose:** a figure of the citation influence of **one paper or a series of up to four**,
+for a manuscript and its supplement. It uses the same crawl and cache as
+`make_influence_report.py`, then draws one layout twice: a static vector figure for print and a
+self-contained interactive HTML twin.
+
+```bash
+# Series, two-column width, no "most cited" key
+python make_influence_figure.py \
+    --dois 10.1016/j.mam.2010.09.008 10.1016/j.mam.2018.02.001 --label-top 0
+
+# Single paper, one-column width, 8 numbered neighbours with a key
+python make_influence_figure.py --dois 10.1093/ajcn/nqac055 --width-mm 85 --label-top 8
+
+# Further steps: citers of citers (depth 2, 3) and references of references
+python make_influence_figure.py --dois 10.1093/ajcn/nqac055 --depth 3 --depth-cited 2 --min-year 1990
+```
+
+#### Layout
+
+- **x-axis = publication year.** References therefore lie to the left of the focal paper(s)
+  and citing works to the right; no arrows are needed.
+- **Above the centre line:** works that cite a focal paper. **Below:** works a focal paper
+  cites. Within a year each band is a packed stack (a per-year histogram).
+- **Dot area ∝ log(citations)**; a size key sits bottom right.
+- **Colour:** one colour-blind-safe (Okabe–Ito) colour per focal paper; gold for works linked
+  to more than one; the focal papers are large outlined circles with bold labels.
+- **Levels:** level 1 (direct citers / references) are circles. Level 2 (citers of citers,
+  references of references) are squares, level 3 triangles, level 4+ diamonds, each lighter
+  than the one before. A further-step work takes the colour of the focal paper(s) it descends
+  from. Shape and lightness both encode the level, so it survives greyscale printing.
+- **Old works:** works older than 15 years before the earliest focal paper share one
+  "≤year" column (`--min-year` moves this; `0` disables it).
+- **Crowded years** get proportionally wider columns so stacks stay short (`--stack-cap`).
+  The time axis is therefore not strictly linear; say so in the caption if it matters.
+- **Sparse figures grow upwards.** With few years (a recent paper) every stack would lie in
+  one wide, flat row. If the plot comes out lower than `--min-aspect` (or a populated band is
+  shorter than a third of it), the layout switches to even columns and narrows how far stacks
+  may spread sideways until the target is met. Dense figures are not affected.
+
+#### Labels
+
+Series papers are labelled beside their circles. `--label-top N` additionally numbers the N
+most-cited other works inside their circles and lists them in a key under the plot. All author
+labels follow one rule: `Cox 1972` (one author), `Mantel & Haenszel 1959` (two),
+`Higgins et al. 2008` (three or more); group authors are shown by name (for example
+`Biomarkers Definitions Working Group`); with no author data the title is used.
+
+#### Options
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--dois DOI [DOI …]` | required | One DOI (single paper) or up to four (series) |
+| `--labels L [L …]` | `Surname et al. Year` | Label per DOI, same order |
+| `--title` | none | Title above the plot: any text, or `citation` for the full citation(s) of the focal paper(s) (all authors up to six, year, title, journal, DOI). The HTML heading is the full citation unless you give text |
+| `--depth N` | 1 | `1` = direct citers; `2`, `3`, … add citers of citers |
+| `--depth-cited N` | 1 | `2` adds references of references |
+| `--max-cites` | 500 | Most-cited citers fetched per focal paper |
+| `--max-refs` | 200 | References fetched per focal paper |
+| `--d2-seeds` | 15 | Seeds per further layer (each layer adds at most `d2-seeds²` works) |
+| `--hide citers\|cited` | — | Leave out the citing works (and further citers) and/or the cited works |
+| `--label-top N` | 8 | Number the N most-cited other works (0 = none, no key) |
+| `--label-by citations\|links` | `citations` | Number the most cited works, or those linked to the most focal papers |
+| `--min-year Y` | earliest − 15 | Older works collapse into one "≤Y" column (0 = no limit) |
+| `--edges focal\|all\|none` | `focal` | Draw only edges touching a focal paper, all edges, or none |
+| `--min-aspect R` | 0.6 | Minimum height/width of the plot area (and a third of it for each populated band). A flat figure is made taller; `0` turns this off |
+| `--stack-cap N` | 25 | Years with more works than this on one side are drawn wider (0 = uniform) |
+| `--fix-year KEY=YEAR …` | — | Correct a mis-dated work; KEY is an OpenAlex id (`W123…`) or a title fragment |
+| `--width-mm` | 180 | 85 = one column, 180 = two columns |
+| `--height-mm` | automatic | Fixed height (the layout then scales to fit) |
+| `--formats` | `pdf svg png html` | Any subset |
+| `--dpi` | 300 | Resolution of the PNG |
+| `--out-dir` | `reports/figures/{slug}/` | Output directory |
+| `--cache` | `cache/influence_cache.sqlite` | Crawl cache |
+
+#### Outputs
+
+`reports/figures/{slug}/influence_figure.{pdf,svg,png,html}`. The `{slug}` is made from the
+labels (or `--title`).
+
+**The interactive HTML** is one file with no external requests. Its heading and tab title
+are the full citation(s) of the focal paper(s), with the DOI as a link. Hovering a dot shows the
+title, authors, year, journal, citation count and which focal paper it cites or is cited by;
+clicking opens its DOI (or OpenAlex page). Also: a search box (author, title, journal, year),
+legend chips that hide and show a group or level, highlighting of a dot's citation links on
+hover, scroll-to-zoom, drag-to-pan and a reset button. The figure is also pre-rendered in the
+page as plain SVG (a link and a native tooltip on every dot), so it still displays and works
+in viewers that block scripts (for example Quick Look or email previews) and the scripted
+version replaces it when scripts run. Author names for the tooltips are fetched once and
+cached in `cache/figure_authors.json`.
+
+#### Data corrections applied
+
+- **Known mis-dated works** are corrected automatically; currently Hill's "The environment and
+  disease: association or causation?" (OpenAlex dates its 2015 reprint; it is the 1965 paper).
+  A corrected work is flagged in the HTML tooltip. Add your own with `--fix-year`.
+- **Impossible links** are dropped: an edge saying a work cites something published more than
+  a year after it is an OpenAlex dating or linking error. The work stays if it has another link.
+- **Completeness is reported.** After the crawl the script prints, per focal paper, how many
+  citers and references are shown against OpenAlex's counts and warns when they differ.
+  Differences of a few usually mean OpenAlex lists references it cannot resolve to a record.
+
+#### Using it in a paper
+
+- Quote that the figure shows OpenAlex citation counts and dates, retrieved on the date printed
+  in the HTML footer.
+- Mention that columns are widened where many works share a year, and that works older than
+  the "≤" year are collapsed into one column.
+- For a clean series figure use `--label-top 0`; for a single paper, numbered neighbours
+  (`--label-top 6`–`10`) usually add more.
 
 ---
 
@@ -814,6 +1009,9 @@ inline) — no server required; open directly in any browser.
 | `reports/{prefix}/authors/{slug}/` | `author_influence.html` | author | Global author influence map |
 | `reports/{prefix}/funders/{slug}/` | `funder_corpus.html` | funder | Funder papers inside the field corpus |
 | `reports/{prefix}/funders/{slug}/` | `funder_influence.html` | funder | Global funder influence map |
+| `reports/series/{slug}/` | `series_influence.html` | series | Combined influence map of several papers |
+| `reports/figures/{slug}/` | `influence_figure.pdf` `.svg` `.png` | figure | Print figure of one paper or a series (`make_influence_figure.py`) |
+| `reports/figures/{slug}/` | `influence_figure.html` | figure | Interactive twin of the figure, for supplementary material |
 | `reports/projects/{slug}/` | `project_corpus.html` | project | Project papers inside the field corpus |
 | `reports/projects/{slug}/` | `project_influence.html` | project | Global project influence map |
 | `reports/{prefix}/{author}/` | `report.html` | — | Author profile from `make_author_report.py` (corpus only) |
@@ -951,17 +1149,35 @@ list all topics — not just the one currently being built.
 
 ### `cache/influence_cache.sqlite`
 
-Used by `make_influence_report.py`. Stores raw OpenAlex API responses
-as JSON blobs, keyed by work ID. This avoids re-fetching large citation
-neighbourhoods on every run. Author works are cached alongside paper works.
+Used by `make_influence_report.py` and `make_influence_figure.py`. Two tables:
 
-The cache grows over time (roughly ~10 MB per few hundred papers crawled). To clear it:
+- `works` — one row per OpenAlex work (id, title, year, citations, journal, reference ids …).
+- `edges` — citation links stored as (citing, cited).
+
+This avoids re-fetching large citation neighbourhoods on every run and keeps API credit use
+low. Rules worth knowing:
+
+- A work's **reference list** is stored in full, whatever `--max-refs` is; the cap is applied
+  when reading.
+- A **citer list** is reused only if it is at least as long as the number requested, or covers
+  about 90 % of the paper's known citation count. A short list left by a smaller crawl (for
+  example a layer-2 fetch of 20 citers) is therefore refetched, not mistaken for the complete
+  list.
+- Changing `--max-cites`, `--max-refs` or `--depth` never requires clearing the cache.
+
+The cache grows over time (roughly 10 MB per few hundred papers crawled). To clear it:
 
 ```bash
 rm cache/influence_cache.sqlite
 ```
 
-The file will be recreated on the next run of `make_influence_report.py`.
+The file is recreated on the next run.
+
+### `cache/figure_authors.json`
+
+Author names for every work shown in a figure (first three plus the author count, fetched in
+batches of 50) and the full author lists of the focal papers (for full citations). Used for
+labels, tooltips and titles. Safe to delete; it is refetched on demand.
 
 ---
 
@@ -992,9 +1208,9 @@ pip install -r requirements.txt
 
 ## 13. Data source and caveats
 
-- **Source:** [OpenAlex](https://openalex.org) — open, free, no API key
-  required. A `mailto` parameter is sent with every request as a courtesy to
-  the OpenAlex team.
+- **Source:** [OpenAlex](https://openalex.org) — open and free, but a free API key is now
+  required for cursor paging (see [section 15](#15-openalex-api-key)). A `mailto` parameter is
+  sent with every request as a courtesy to the OpenAlex team.
 - **Coverage:** papers indexed by OpenAlex through the retrieval date. Earlier
   years (pre-2000) may be under-represented.
 - **Author disambiguation:** performed by OpenAlex; occasional mis-attribution
@@ -1004,6 +1220,11 @@ pip install -r requirements.txt
   funder highlight feature will show "unknown" for such authors.
 - **Citation counts:** as reported by OpenAlex at retrieval time; will differ
   from Web of Science or Scopus counts.
+- **Dates and records:** OpenAlex sometimes dates a work by its reprint (Hill's 1965 paper
+  appears as 2015) or holds the original and the reprint as two records. Reference lists can
+  include entries OpenAlex cannot resolve, so the number of references shown can be slightly
+  below the reference count. `make_influence_figure.py` corrects known date errors, drops
+  impossible links and reports both numbers.
 - **PageRank:** computed on the author-level citation network within the
   retrieved corpus. Values sum to 1.0 — individual values are small; relative
   ranking is what matters.
@@ -1025,11 +1246,13 @@ plotly
 kaleido
 python-louvain
 matplotlib
+scipy
 ```
 
-Python 3.9 or later. No external API key is required.
+Python 3.9 or later. An [OpenAlex API key](#15-openalex-api-key) is required for fetching.
 
-`matplotlib` is required only by `make_influence_pdf.py` and `scripts/make_network_pdf.py`.
+`matplotlib` is used by `make_influence_figure.py`, `make_influence_pdf.py` and
+`scripts/make_network_pdf.py`.
 
 Optional: [Ollama](https://ollama.ai) running locally with a model such as
 `llama3.1`, used only by `make_author_report.py` for narrative generation.
@@ -1041,6 +1264,97 @@ Install:
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 ```
+
+---
+
+## 15. OpenAlex API key
+
+OpenAlex requires a free API key for cursor paging, which every large fetch uses. Without
+one the scripts stop with a clear error rather than the raw `401 Unauthorized`.
+
+1. Create a key at <https://openalex.org/settings/api>.
+2. Provide it either as an environment variable, `export OPENALEX_API_KEY=…`, or in a
+   git-ignored `.env` file next to `openalex_client.py`:
+
+   ```
+   OPENALEX_API_KEY=your-key-here
+   ```
+
+   (The `=` is required: `OPENALEX_API_KEY your-key` is not read.)
+
+`openalex_client.py` sends the key with every request (`api_key=` plus the polite `mailto=`)
+and does not retry other client errors (4xx) except rate limiting (429).
+
+**Credits.** Free keys have a daily credit allowance (about 1,000 list calls a day at the time
+of writing). Every fetched work, citer list and reference list is cached in SQLite, so the
+second run over the same papers costs almost nothing. If you hit the limit, wait for the daily
+reset or run fewer / smaller crawls (`--depth 1`, smaller `--max-cites`).
+
+---
+
+## 16. Recipes
+
+**Refresh every topic and deploy**
+
+```bash
+./build_all.sh --fetch
+```
+
+**Use one saved topic without touching `config.json`**
+
+```bash
+python make_dashboard.py --config config/config.json.flav --fetch
+./deploy.sh config/config.json.flav
+```
+
+**Show the impact of a series of papers in the next one** (for example two earlier reviews)
+
+```bash
+python make_influence_figure.py \
+    --dois 10.1016/j.mam.2010.09.008 10.1016/j.mam.2018.02.001 --label-top 0
+```
+
+then use `influence_figure.pdf` in the manuscript and `influence_figure.html` in the SI.
+Add `--hide cited` if only the citations matter.
+
+**An interactive map of the same series to explore**
+
+```bash
+python make_influence_report.py --dois 10.1016/j.mam.2010.09.008 10.1016/j.mam.2018.02.001 \
+    --name "MAM #1 and #2" --depth 2
+```
+
+**A single paper, for a one-column figure**
+
+```bash
+python make_influence_figure.py --dois 10.1093/ajcn/nqac055 --width-mm 85 --label-top 6
+```
+
+**See where a paper's influence reaches** (citers of citers, up to three steps)
+
+```bash
+python make_influence_figure.py --dois 10.1093/ajcn/nqac055 --depth 3 --min-year 1990
+```
+
+---
+
+## 17. Troubleshooting
+
+| Symptom | Cause and fix |
+|---------|---------------|
+| `401 Unauthorized` / "no API key" | No OpenAlex key. See [section 15](#15-openalex-api-key). Check the `.env` line has an `=`. |
+| `pyenv: python: command not found`, or `venv/bin/python` "bad interpreter" | The venv was built on another machine or Python. Recreate it: `python3 -m venv venv && venv/bin/pip install -r requirements.txt`. |
+| `ModuleNotFoundError: scipy` | Install requirements again (`scipy` is a requirement of some network-analysis steps). |
+| A figure or map shows far fewer citers or references than OpenAlex lists | Older versions trusted a short cached list (for example from a small layer-2 fetch). Current code refetches when the cache is shorter than the paper's citation count. Raise `--max-cites` / `--max-refs` if the cap is the limit; the figure script prints "n of N shown". |
+| Citation count looks too low on a map after raising `--max-cites` | Citer lists cached at a lower cap are refetched only if they cover less than ~90 % of the known citations. To force a refetch, delete the relevant rows from `cache/influence_cache.sqlite` (or the whole file). |
+| `--depth 5` seems to stop at depth 2 | Older code capped it; current code crawls layers 2…depth. Each layer adds at most `d2-seeds²` works. |
+| A work is dated oddly (a 1965 paper shown as 2015, a "citer" older than the paper it cites) | OpenAlex data quirk, usually a reprint or a mis-linked record. The figure tool corrects known cases and drops impossible links; use `--fix-year` for others. |
+| Two entries for the same paper (e.g. original and reprint) | OpenAlex holds separate records; they are not merged. Count them as one when you describe the figure. |
+| Series mode ignores `--config` | By design: series mode works from DOIs only. |
+| The interactive HTML is blank or slow | Open it in a normal browser tab (not an email preview). The page falls back to a static SVG when scripts are blocked. Very large maps (`--depth 3`, thousands of nodes, `--edges all`) are heavy; use `--edges focal`, fewer seeds or a smaller `--max-cites`. |
+| `./build_all.sh` fails at deploy | `deploy.sh` needs SSH access to the server; confirm the connection works, then rerun. |
+| `git push` rejected after renaming the repo | Update the remote: `git remote set-url origin git@github.com:ggkuhnle/bibliography_tools.git`. |
+
 
 ---
 
