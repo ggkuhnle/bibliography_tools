@@ -83,7 +83,7 @@ independently to regenerate a single output.
 ## 2. Directory structure
 
 ```
-upf_bibliography/
+bibliography_tools/
 │
 ├── config.json                 # active topic config — written by build_all.sh
 │
@@ -972,12 +972,12 @@ The file will be recreated on the next run of `make_influence_report.py`.
 ```bash
 # Push to another machine
 rsync -avz --exclude='.git/' --exclude='venv/' \
-  ~/Documents/upf_bibliography/ \
-  WorkLinux:~/Projects/upf_bibliography/
+  ~/Documents/bibliography_tools/ \
+  WorkLinux:~/Projects/bibliography_tools/
 
 # Pull from another machine
-rsync -avz WorkLinux:~/Projects/upf_bibliography/data/ \
-  ~/Documents/upf_bibliography/data/
+rsync -avz WorkLinux:~/Projects/bibliography_tools/data/ \
+  ~/Documents/bibliography_tools/data/
 ```
 
 To recreate the Python environment on a new machine:

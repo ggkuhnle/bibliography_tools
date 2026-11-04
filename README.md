@@ -16,8 +16,8 @@ For full details see [DOCS.md](DOCS.md).
 ## Quick start
 
 ```bash
-git clone https://github.com/ggkuhnle/upf_bibliography
-cd upf_bibliography
+git clone https://github.com/ggkuhnle/bibliography_tools
+cd bibliography_tools
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 ```
@@ -131,7 +131,7 @@ python make_dashboard.py --fetch
 ## Directory layout
 
 ```
-upf_bibliography/
+bibliography_tools/
 ├── config.json                       # active topic config (working copy)
 ├── make_dashboard.py                 # main entry point — builds all dashboards
 ├── make_influence_report.py          # author / funder / project: corpus network + global influence map

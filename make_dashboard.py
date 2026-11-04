@@ -1555,7 +1555,7 @@ def make_index(out, authors_df, institutions_df, country_df, year_df):
     <h3 style="margin-top:16px">Code</h3>
     <p>All code is open-source.
     Entry point: <code>python make_dashboard.py --fetch</code> (retrieves data and rebuilds all charts).
-    See <a href="https://github.com/ggkuhnle/upf_bibliography" style="color:#2980b9" target="_blank">GitHub</a> for full source.</p>
+    See <a href="https://github.com/ggkuhnle/bibliography_tools" style="color:#2980b9" target="_blank">GitHub</a> for full source.</p>
   </div>
 </main>
 <footer>Data: <a href="https://openalex.org">OpenAlex</a> · Analysis by G. Kuhnle · Generated {generated}</footer>
