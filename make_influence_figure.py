@@ -205,6 +205,19 @@ def full_citation(w, names, with_doi=True, max_authors=6):
     return out
 
 
+def tip_authors(names, n_total):
+    """Authors for a tooltip: all if six or fewer, otherwise the first three, an ellipsis
+    and the last (senior) author: 'Ottaviani JI, Schroeter H, Bier DM, ..., Kuhnle G'."""
+    if not names:
+        return ""
+    if n_total > len(names):                      # list truncated upstream: last author unknown
+        return fmt_authors(names, n_total, limit=3)
+    if len(names) <= 6:
+        return fmt_authors(names, len(names), limit=6)
+    return (f"{fmt_authors(names[:3], 3, limit=3)}, \u2026, "
+            f"{fmt_authors(names[-1:], 1, limit=1)}")
+
+
 def author_label(names, n_total, year):
     """Citation-style label: 'Cox 1972', 'Mantel & Haenszel 1959', 'Higgins et al. 2008'."""
     if not names:
@@ -227,7 +240,8 @@ def fetch_authors(ids, cache_path):
             cache = json.load(fh)
     except (OSError, ValueError):
         cache = {}
-    need = [i for i in ids if i not in cache]
+    # refetch entries from older versions that kept only the first three names
+    need = [i for i in ids if i not in cache or len(cache[i][0]) < cache[i][1]]
     for k in range(0, len(need), 50):
         batch = need[k:k + 50]
         try:
@@ -239,7 +253,7 @@ def fetch_authors(ids, cache_path):
             break
         for r in data.get("results", []):
             auth = r.get("authorships") or []
-            cache[r["id"]] = [[(a.get("author") or {}).get("display_name", "") for a in auth[:3]], len(auth)]
+            cache[r["id"]] = [[(a.get("author") or {}).get("display_name", "") for a in auth], len(auth)]
     try:
         with open(cache_path, "w") as fh:
             json.dump(cache, fh)
@@ -343,7 +357,7 @@ D.nodes.forEach(n => {
   n.el.addEventListener("mousemove", e => place(e));
   n.el.addEventListener("mouseleave", out);
   n.el.addEventListener("click", () => { if (!moved && n.url) window.open(n.url, "_blank", "noopener"); });
-  n.hay = [n.title, n.authors, n.journal, n.year, n.label].join(" ").toLowerCase();
+  n.hay = [n.title, n.authors, n.authorsAll, n.journal, n.year, n.label].join(" ").toLowerCase();
   if (n.num) {
     const t = el("text", {x: n.x, y: n.y, "text-anchor": "middle", "dominant-baseline": "central",
       "font-size": Math.max(4.5, Math.min(7.5, 0.95 * n.r)), "font-weight": "bold",
@@ -1055,7 +1069,8 @@ def main():
                 "c": fcolor[wid] if focal else colour_of(wid), "g": g, "focal": focal,
                 "shape": "circle" if focal else LEVEL_SHAPE[level_marker(lvl_of(wid))],
                 "level": 0 if focal else lvl_of(wid),
-                "title": w.get("title") or "", "authors": fmt_authors(names, n_auth),
+                "title": w.get("title") or "", "authors": tip_authors(names, n_auth),
+                "authorsAll": "; ".join(names),
                 "year": w.get("year") or "", "yearNote": (f"OpenAlex gives {w['year_orig']}; corrected"
                                                          if "year_orig" in w else ""),
                 "journal": w.get("journal") or "", "cit": w.get("cit") or 0,

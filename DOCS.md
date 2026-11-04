@@ -796,12 +796,12 @@ labels (or `--title`).
 **The interactive HTML** is one file with no external requests. Its heading and tab title
 are the full citation(s) of the focal paper(s), with the DOI as a link. Hovering a dot shows the
 title, authors, year, journal, citation count and which focal paper it cites or is cited by;
-clicking opens its DOI (or OpenAlex page). Also: a search box (author, title, journal, year),
+clicking opens its DOI (or OpenAlex page). Also: a search box (every author, not just the first few, plus title, journal and year, so searching your own name finds all works you co-authored),
 legend chips that hide and show a group or level, highlighting of a dot's citation links on
 hover, scroll-to-zoom, drag-to-pan and a reset button. The figure is also pre-rendered in the
 page as plain SVG (a link and a native tooltip on every dot), so it still displays and works
 in viewers that block scripts (for example Quick Look or email previews) and the scripted
-version replaces it when scripts run. Author names for the tooltips are fetched once and
+version replaces it when scripts run. Tooltips list all authors when there are six or fewer, otherwise the first three, an ellipsis and the last author (`Ottaviani JI, Schroeter H, Bier DM, …, Kuhnle G`). Author names are fetched once and
 cached in `cache/figure_authors.json`.
 
 #### Data corrections applied
