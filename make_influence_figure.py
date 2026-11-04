@@ -80,7 +80,7 @@ def node_radius(cit):
 
 
 def place_nodes(items, unit, x_slot, side_sign, placed, y_start, slot_units=lambda yr: 1,
-                max_half=None):
+                max_half=None, pad=None):
     """Greedy packing: each item (id, year, radius) goes in its year slot, at the
     smallest |y| that avoids every circle already placed. Returns {id: (x, y)}."""
     out = {}
@@ -101,7 +101,7 @@ def place_nodes(items, unit, x_slot, side_sign, placed, y_start, slot_units=lamb
             y = y_start + r
             for (px, py, pr) in placed:
                 dx = abs(x - px)
-                need = r + pr + PAD
+                need = r + pr + (PAD if pad is None else pad)
                 if dx < need:
                     y = max(y, py + math.sqrt(need * need - dx * dx))
             key = (y, abs(off))
@@ -550,9 +550,9 @@ def main():
                     help="Years with more works than this on one side get proportionally wider columns "
                          "so stacks stay short (default 25; 0 = uniform year widths)")
     ap.add_argument("--min-aspect", type=float, default=0.6, dest="min_aspect",
-                    help="Minimum height/width of the plot area (default 0.6), and a third of it "
+                    help="Minimum height/width of the plot area (default 0.6), and a quarter of it "
                          "for each populated band. A flat figure (few years, short stacks) is "
-                         "made taller by narrowing its stacks; 0 turns this off")
+                         "made taller by spacing the dots further apart vertically; 0 turns this off")
     ap.add_argument("--fix-year", nargs="+", default=[], dest="fix_year", metavar="KEY=YEAR",
                     help="Correct a mis-dated work: KEY is an OpenAlex id (W123...) or a title "
                          "fragment, e.g. --fix-year W1568390176=1965")
@@ -725,7 +725,7 @@ def main():
     strip = r_focal + 3
     gap = 8.0                            # clear strip either side of the axis for series labels
 
-    def layout(stack_cap, max_half):
+    def layout(stack_cap, max_half, pad=None):
         """Column widths and node positions. Crowded years get wider columns (a slot is
         widened to ceil(works on its busier side / stack_cap) year-widths, up to 10);
         max_half limits how far a stack may spread sideways within its slot."""
@@ -751,10 +751,10 @@ def main():
             return sorted(((wid, year_of(keep[wid]), node_radius(keep[wid].get("cit"))) for wid in ids),
                           key=lambda t: -t[2])
         pos_ = {}
-        pos_.update(place_nodes(items(upper_direct), unit_, xs, +1, up_, gap, su, max_half))
-        pos_.update(place_nodes(items(lower), unit_, xs, -1, lo_, gap, su, max_half))
-        pos_.update(place_nodes(items(second), unit_, xs, +1, up_, gap, su, max_half))
-        pos_.update(place_nodes(items(second_lo), unit_, xs, -1, lo_, gap, su, max_half))
+        pos_.update(place_nodes(items(upper_direct), unit_, xs, +1, up_, gap, su, max_half, pad))
+        pos_.update(place_nodes(items(lower), unit_, xs, -1, lo_, gap, su, max_half, pad))
+        pos_.update(place_nodes(items(second), unit_, xs, +1, up_, gap, su, max_half, pad))
+        pos_.update(place_nodes(items(second_lo), unit_, xs, -1, lo_, gap, su, max_half, pad))
         for fid in focal_ids:
             pos_[fid] = (xs(year_of(works[fid])), 0.0)
         top_ = max([abs(p[1]) + node_radius(keep[w].get("cit")) for w, p in pos_.items()
@@ -769,14 +769,14 @@ def main():
         L["band"] = min(bands) / plot_w if bands else 1.0
         return L
 
-    # Preferred layout first. If the figure comes out too flat (few years, so every
-    # stack lies in one wide row), switch to even columns and let stacks grow upwards by
-    # narrowing how far they may spread sideways, until the plot reaches --min-aspect.
-    flat = lambda L_: L_["aspect"] < args.min_aspect or L_["band"] < args.min_aspect / 3
+    # Preferred layout first. If the figure comes out too flat (few years, so each stack
+    # lies in one wide row), keep the spread-out columns but open up the vertical spacing
+    # between dots until the plot reaches --min-aspect (the dots themselves stay round).
+    flat = lambda L_: L_["aspect"] < args.min_aspect or L_["band"] < args.min_aspect / 4
     L = layout(args.stack_cap, None)
-    if not args.height_mm and flat(L):
-        for mh in (None, 40, 28, 20, 14, 10, 7, 5, 3):
-            L = layout(0, mh)
+    if not args.height_mm and args.min_aspect and flat(L):
+        for pad in (1.6, 2.4, 3.4, 4.6, 6, 8, 10, 13, 16, 20, 25, 32):
+            L = layout(args.stack_cap, None, pad)
             if not flat(L):
                 break
     slot_w, slot_left, total_slots, unit = L["slot_w"], L["slot_left"], L["total_slots"], L["unit"]

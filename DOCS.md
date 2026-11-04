@@ -748,15 +748,9 @@ python make_influence_figure.py --dois 10.1093/ajcn/nqac055 --depth 3 --depth-ci
   The time axis is therefore not strictly linear; say so in the caption if it matters.
 - **Sparse figures grow upwards.** With few years (a recent paper) every stack would lie in
   one wide, flat row. If the plot comes out lower than `--min-aspect` (or a populated band is
-  shorter than a third of it), the layout switches to even columns and narrows how far stacks
-  may spread sideways until the target is met. Dense figures are not affected.
-
-#### Labels
-
-Series papers are labelled beside their circles. `--label-top N` additionally numbers the N
-most-cited other works inside their circles and lists them in a key under the plot. All author
-labels follow one rule: `Cox 1972` (one author), `Mantel & Haenszel 1959` (two),
-`Higgins et al. 2008` (three or more); group authors are shown by name (for example
+  shorter than a quarter of it), the columns stay as wide as before but the dots are spaced
+  further apart vertically (the dots themselves stay round) until the target is met. Dense
+  figures are not affected.own by name (for example
 `Biomarkers Definitions Working Group`); with no author data the title is used.
 
 #### Options
@@ -776,7 +770,7 @@ labels follow one rule: `Cox 1972` (one author), `Mantel & Haenszel 1959` (two),
 | `--label-by citations\|links` | `citations` | Number the most cited works, or those linked to the most focal papers |
 | `--min-year Y` | earliest − 15 | Older works collapse into one "≤Y" column (0 = no limit) |
 | `--edges focal\|all\|none` | `focal` | Draw only edges touching a focal paper, all edges, or none |
-| `--min-aspect R` | 0.6 | Minimum height/width of the plot area (and a third of it for each populated band). A flat figure is made taller; `0` turns this off |
+| `--min-aspect R` | 0.6 | Minimum height/width of the plot area (and a quarter of it for each populated band). A flat figure is made taller by spacing its dots further apart vertically; `0` turns this off |
 | `--stack-cap N` | 25 | Years with more works than this on one side are drawn wider (0 = uniform) |
 | `--fix-year KEY=YEAR …` | — | Correct a mis-dated work; KEY is an OpenAlex id (`W123…`) or a title fragment |
 | `--width-mm` | 180 | 85 = one column, 180 = two columns |
