@@ -25,6 +25,7 @@ publication figures. For a quick start see [README.md](README.md).
    - 4.5 [build_all.sh](#45-build_allsh)
    - 4.6 [deploy.sh](#46-deploysh)
    - 4.7 [make_influence_figure.py](#47-make_influence_figurepy)
+   - 4.8 [make_author_relationship.py](#48-make_author_relationshippy)
 5. [Sub-scripts (scripts/)](#5-sub-scripts-scripts)
    - 5.1 [make_citation_network.py](#51-make_citation_networkpy)
    - 5.2 [make_interactive_network.py](#52-make_interactive_networkpy)
@@ -78,6 +79,7 @@ Shared:   openalex_client.py — all HTTP (API key, polite pool, retries) and th
 Standalone tools (not called by make_dashboard):
   make_influence_report.py — paper / series / author / funder / project: corpus + global influence map
   make_influence_figure.py — publication figure (PDF/SVG/PNG) + interactive HTML for one paper or a series
+  make_author_relationship.py — citations between two authors over time (timeline figure, HTML, CSV)
   make_influence_pdf.py    — A3 print-quality PDF from any *_influence.html
   scripts/make_author_report.py  — per-author profile (corpus only)
   scripts/make_network_pdf.py    — print-ready PDF of citation network
@@ -102,6 +104,7 @@ bibliography_tools/
 ├── make_dashboard.py           # main entry point
 ├── make_influence_report.py    # paper / series / author / funder / project: corpus network + global influence
 ├── make_influence_figure.py    # publication figure (PDF/SVG/PNG) + interactive HTML
+├── make_author_relationship.py # citations between two authors over time (figure + HTML + CSV)
 ├── openalex_client.py          # shared HTTP helpers, API key, --config handling
 ├── make_influence_pdf.py       # A3 print-quality PDF from any *_influence.html (standalone)
 ├── bibliometrics.py            # OpenAlex data retrieval
@@ -154,7 +157,8 @@ bibliography_tools/
 │   ├── funders/{slug}/         #   funder_influence.html, funder_corpus.html
 │   ├── projects/{slug}/        #   project_influence.html, project_corpus.html
 │   ├── series/{slug}/          #   series_influence.html (combined map of several papers)
-│   └── figures/{slug}/         #   influence_figure.pdf / .svg / .png / .html
+│   ├── figures/{slug}/         #   influence_figure.pdf / .svg / .png / .html
+│   └── relationships/{slug}/   #   relationship.pdf / .svg / .png / .html, cross_citations.csv
 │
 └── notebooks/                  # Jupyter notebooks for exploratory work
 ```
@@ -826,6 +830,89 @@ cached in `cache/figure_authors.json`.
 
 ---
 
+### 4.8 `make_author_relationship.py`
+
+**Purpose:** how often do two authors cite each other, and when? Give it two authors; it
+fetches all of each author's papers from OpenAlex and lists every citation from a paper of one
+to a paper of the other, in both directions, as a timeline.
+
+```bash
+# By name (the best match is used and the candidates are printed)
+python make_author_relationship.py --authors "Gunter Kuhnle" "Hagen Schroeter"
+
+# By OpenAlex id (recommended), several ids merged for an author OpenAlex has split
+python make_author_relationship.py --authors A5013571278,A5103790302,A5003173564 A5044609735
+
+# ORCID works too; one-column figure, only the table and HTML
+python make_author_relationship.py --authors 0000-0002-1825-0097 "Some Name" --width-mm 85
+```
+
+An author can be an OpenAlex id (`A5044609735` or its URL), an ORCID, or a name. A name takes
+the first search result and the script prints the other candidates; names are ambiguous, so if
+it picked the wrong person rerun with the id. OpenAlex sometimes splits one person over several
+profiles: join their ids with commas (no spaces) and the papers are merged.
+
+#### What it counts
+
+- *X cites Y*: a paper of X (not also by Y) lists a paper of Y (not also by X) among its
+  references. *Y cites X* likewise.
+- Papers written by **both** authors are shown on the axis and listed, but they are not counted
+  as citations either way (a joint paper citing one of them says nothing about the relationship).
+- Links that are impossible by date (a paper citing one published more than a year later) are
+  dropped as OpenAlex errors.
+- The script prints, per direction, the number of citations, of citing papers and of cited papers.
+
+#### The figure
+
+- **x-axis = publication year.** X's papers are stacked above the axis, Y's below, co-authored
+  papers on the axis. Dot area grows with citations (log scale).
+- **Arrows** run from the cited paper to the citing paper (the direction of influence), coloured
+  by the citing author. Papers that take part in a citation are dark and outlined; the rest are
+  pale. `--label-top N` numbers the N most-cited participating papers and lists them in a key.
+- **Bar panel** under the timeline: citations per year of the citing paper, X citing Y upwards
+  and Y citing X downwards.
+- Sparse timelines are opened up vertically (`--min-lane`) and crowded years get wider columns
+  (`--stack-cap`), as in `make_influence_figure.py`.
+
+#### Outputs
+
+Written to `reports/relationships/{slug}/`:
+
+| File | Description |
+|------|-------------|
+| `relationship.pdf` / `.svg` / `.png` | The static figure (vector with embedded fonts, and 300 dpi PNG) |
+| `relationship.html` | Interactive version: hover a dot for the reference (all authors shown as first three plus last), click to open the DOI, search every author, legend filters, zoom and pan; below it a summary, the per-year bar chart and a table of every citation with links |
+| `cross_citations.csv` | One row per citation: direction, citing year/title/DOI, cited year/title/DOI, cited paper's citations |
+
+#### Options
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--authors A B` | required | Exactly two authors (id, ORCID or name; commas join ids into one person) |
+| `--max-works` | 500 | Most-cited papers fetched per author profile; a warning is printed if the profile lists more |
+| `--label-top N` | 8 | Number the N most-cited papers that take part in a citation (0 = none, no key) |
+| `--title` | none | Title above the plot (the HTML always has a heading) |
+| `--width-mm` | 180 | 85 = one column, 180 = two columns |
+| `--stack-cap N` | 25 | Years with more papers than this for one author get wider columns (0 = uniform) |
+| `--min-lane F` | 0.12 | Minimum height of each lane as a fraction of the plot width; sparse timelines are spaced out to reach it |
+| `--formats` | `pdf svg png html csv` | Any subset |
+| `--dpi` | 300 | PNG resolution |
+| `--out-dir` | `reports/relationships/{slug}/` | Output directory |
+
+#### Caveats
+
+- **Counts are lower bounds.** OpenAlex reference lists are incomplete (some references are not
+  resolved to a record, and recent papers may not be fully indexed yet).
+- **Duplicates inflate counts.** A preprint and its published version, or a conference abstract
+  and its paper, are separate OpenAlex records and each counts as a citing or cited paper.
+  Check `cross_citations.csv` and say "paper records" if it matters.
+- **Author profiles** can be split (use comma-joined ids) or mixed (two people under one id).
+  Check the candidates the script prints and the papers in the table.
+- A "cites" link means the paper lists the other in its references; it says nothing about
+  context (supporting, critical, routine self-citation of a close collaborator).
+
+---
+
 ## 5. Sub-scripts (`scripts/`)
 
 All sub-scripts accept `--output-dir` and `--data-dir` and can be run
@@ -1014,6 +1101,7 @@ inline) — no server required; open directly in any browser.
 | `reports/series/{slug}/` | `series_influence.html` | series | Combined influence map of several papers |
 | `reports/figures/{slug}/` | `influence_figure.pdf` `.svg` `.png` | figure | Print figure of one paper or a series (`make_influence_figure.py`) |
 | `reports/figures/{slug}/` | `influence_figure.html` | figure | Interactive twin of the figure, for supplementary material |
+| `reports/relationships/{slug}/` | `relationship.pdf` `.svg` `.png` `.html`, `cross_citations.csv` | relationship | Timeline of citations between two authors (`make_author_relationship.py`) |
 | `reports/projects/{slug}/` | `project_corpus.html` | project | Project papers inside the field corpus |
 | `reports/projects/{slug}/` | `project_influence.html` | project | Global project influence map |
 | `reports/{prefix}/{author}/` | `report.html` | — | Author profile from `make_author_report.py` (corpus only) |
@@ -1319,6 +1407,14 @@ python make_influence_figure.py \
 then use `influence_figure.pdf` in the manuscript and `influence_figure.html` in the SI.
 Add `--hide cited` if only the citations matter.
 
+**How often have two authors cited each other?**
+
+```bash
+python make_author_relationship.py --authors A5013571278,A5103790302,A5003173564 A5044609735
+```
+
+(OpenAlex split one of them over three profiles, so their ids are joined with commas.)
+
 **An interactive map of the same series to explore**
 
 ```bash
@@ -1353,6 +1449,7 @@ python make_influence_figure.py --dois 10.1093/ajcn/nqac055 --depth 3 --min-year
 | A work is dated oddly (a 1965 paper shown as 2015, a "citer" older than the paper it cites) | OpenAlex data quirk, usually a reprint or a mis-linked record. The figure tool corrects known cases and drops impossible links; use `--fix-year` for others. |
 | Two entries for the same paper (e.g. original and reprint) | OpenAlex holds separate records; they are not merged. Count them as one when you describe the figure. |
 | Series mode ignores `--config` | By design: series mode works from DOIs only. |
+| `make_author_relationship.py` picked the wrong person, or finds too few papers | Names are ambiguous: use the OpenAlex id (the candidates are printed). If OpenAlex split the person over several profiles, join their ids with commas. |
 | The interactive HTML is blank or slow | Open it in a normal browser tab (not an email preview). The page falls back to a static SVG when scripts are blocked. Very large maps (`--depth 3`, thousands of nodes, `--edges all`) are heavy; use `--edges focal`, fewer seeds or a smaller `--max-cites`. |
 | `./build_all.sh` fails at deploy | `deploy.sh` needs SSH access to the server; confirm the connection works, then rerun. |
 | `git push` rejected after renaming the repo | Update the remote: `git remote set-url origin git@github.com:ggkuhnle/bibliography_tools.git`. |

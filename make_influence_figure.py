@@ -297,6 +297,7 @@ svg text{font-family:inherit}
 <div class="bar"><input type="search" id="q" placeholder="Find author, title, journal, year&hellip;">
 <button id="reset">Reset zoom</button><span class="m">Hover a dot for the reference &middot; click to open it &middot; scroll to zoom, drag to pan</span></div>
 <div id="wrap"><svg id="svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 __W__ __H__"><g id="static">__STATIC__</g></svg></div>
+__EXTRA__
 <div class="foot">__FOOT__</div>
 <div id="tip"></div>
 </main>
@@ -322,7 +323,7 @@ D.ticks.forEach(t => {
   tx.textContent = t.label;
 });
 el("line", {x1: 0, x2: D.W, y1: D.mid, y2: D.mid, stroke: "#ccc", "stroke-width": 0.5}, gGrid);
-[["cites " + D.focalWord, D.top + 8, D.showUp], ["cited by " + D.focalWord, D.axis - 3, D.showLo]].filter(a => a[2]).forEach(([s, y]) => {
+[[D.capUp || ("cites " + D.focalWord), D.top + 8, D.showUp], [D.capLo || ("cited by " + D.focalWord), D.axis - 3, D.showLo]].filter(a => a[2]).forEach(([s, y]) => {
   const t = el("text", {x: D.x0 + 2, y: y, "font-size": 6.5, "font-style": "italic", fill: "#777"}, gGrid);
   t.textContent = s;
 });
@@ -330,14 +331,27 @@ el("line", {x1: 0, x2: D.W, y1: D.mid, y2: D.mid, stroke: "#ccc", "stroke-width"
 const byId = {}, adj = {};
 D.nodes.forEach(n => { byId[n.id] = n; adj[n.id] = []; });
 const edgeEls = [];
-D.edges.forEach(([a, b]) => {                 // a = cited, b = citing
+const defs = el("defs", {});
+(D.arrowColors || []).forEach(c => {            // arrowheads, one marker per edge colour
+  const m = el("marker", {id: "arr_" + c.slice(1), viewBox: "0 0 5 5", refX: 5, refY: 2.5,
+                          markerWidth: 5, markerHeight: 5, markerUnits: "userSpaceOnUse", orient: "auto"}, defs);
+  el("polygon", {points: "0,0 5,2.5 0,5", fill: c}, m);
+});
+D.edges.forEach(([a, b, col, wd]) => {          // a = cited, b = citing (arrow points to the citing work)
   if (!byId[a] || !byId[b]) return;
   adj[a].push(b); adj[b].push(a);
   if (D.drawEdges === "none") return;
   const focal = byId[a].focal || byId[b].focal;
   if (D.drawEdges === "focal" && !focal) return;
-  const l = el("line", {x1: byId[a].x, y1: byId[a].y, x2: byId[b].x, y2: byId[b].y,
-                        stroke: "#9E9E9E", "stroke-width": 0.3, opacity: 0.3}, gBase);
+  let x1 = byId[a].x, y1 = byId[a].y, x2 = byId[b].x, y2 = byId[b].y;
+  const at = {stroke: col || "#9E9E9E", "stroke-width": wd || 0.3, opacity: col ? 0.6 : 0.3};
+  if (col && D.arrowColors) {
+    const dx = x2 - x1, dy = y2 - y1, d = Math.hypot(dx, dy) || 1;
+    x1 += dx / d * byId[a].r; y1 += dy / d * byId[a].r;
+    x2 -= dx / d * (byId[b].r + 0.6); y2 -= dy / d * (byId[b].r + 0.6);
+    at["marker-end"] = "url(#arr_" + col.slice(1) + ")";
+  }
+  const l = el("line", Object.assign({x1: x1, y1: y1, x2: x2, y2: y2}, at), gBase);
   edgeEls.push([a, b, l]);
 });
 
@@ -428,7 +442,7 @@ D.groups.forEach(g => {
   leg.appendChild(c);
 });
 const sz = document.createElement("span"); sz.className = "m";
-sz.textContent = "Dot area grows with citations. Circles = level 1 (direct); squares, triangles, diamonds = further steps, lighter each time.";
+sz.textContent = D.note || "Dot area grows with citations. Circles = level 1 (direct); squares, triangles, diamonds = further steps, lighter each time.";
 leg.appendChild(sz);
 
 // zoom (wheel) and pan (drag)
@@ -504,7 +518,7 @@ def static_markup(d):
     return "".join(out)
 
 
-def write_html(path, *, title, sub, foot, data, heading=None):
+def write_html(path, *, title, sub, foot, data, heading=None, extra_html=""):
     """Self-contained interactive version of the figure (no external requests).
     heading: list of full citations shown as the page heading (default: the title)."""
     from html import escape
@@ -522,7 +536,8 @@ def write_html(path, *, title, sub, foot, data, heading=None):
     blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     html = (HTML_TEMPLATE.replace("__HEADING__", head_html).replace("__TITLE__", title).replace("__SUB__", sub)
             .replace("__FOOT__", foot).replace("__W__", str(data["W"])).replace("__H__", str(data["H"]))
-            .replace("__STATIC__", static_markup(data)).replace("__DATA__", blob))
+            .replace("__STATIC__", static_markup(data)).replace("__EXTRA__", extra_html)
+            .replace("__DATA__", blob))
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(html)
 

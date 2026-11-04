@@ -6,6 +6,7 @@ Open bibliometric tools built on [OpenAlex](https://openalex.org). Three things 
 |------|-------------------|-------------|
 | **Topic dashboards** | Point it at a set of search terms and get a suite of self-contained HTML dashboards: publication trends, countries and institutions, author networks, study types, journals, a world map and a citation-network explorer | `make_dashboard.py` |
 | **Influence maps** | Crawl OpenAlex live to map who cites, and is cited by, a **paper**, a **series of papers**, an **author**, a **funder** or a **trial / grant** | `make_influence_report.py` |
+| **Author relationships** | How often two authors cite each other, over time: a timeline figure, an interactive page with a table of every citation, and a CSV | `make_author_relationship.py` |
 | **Publication figures** | A journal-ready figure (vector PDF/SVG/PNG) plus an interactive HTML twin for the supplement, showing the citation influence of one paper or a series | `make_influence_figure.py` |
 
 Full reference: [DOCS.md](DOCS.md).
@@ -128,7 +129,26 @@ Up to four DOIs can be combined. The figure uses OpenAlex citation counts and da
 
 ---
 
-## 4. Print-quality PDF of an influence map (A3)
+## 4. Citations between two authors
+
+`make_author_relationship.py` finds the papers of two authors and every citation from one
+author's papers to the other's, in both directions, with a timeline figure and a bar chart of
+citations per year:
+
+```bash
+python make_author_relationship.py --authors "Gunter Kuhnle" "Hagen Schroeter"
+# or by OpenAlex id; join several ids with commas if OpenAlex split a person over profiles
+python make_author_relationship.py --authors A5013571278,A5103790302,A5003173564 A5044609735
+```
+
+Output goes to `reports/relationships/{slug}/`: `relationship.pdf`/`.svg`/`.png`,
+`relationship.html` (hover, click, search, a table of all citations) and
+`cross_citations.csv`. Co-authored papers are shown but not counted as citations. See
+[DOCS.md section 4.8](DOCS.md#48-make_author_relationshippy), including the caveats.
+
+---
+
+## 5. Print-quality PDF of an influence map (A3)
 
 `make_influence_pdf.py` converts a `*_influence.html` from `make_influence_report.py` into an
 A3 landscape PDF (timeline scatter, citation arrows, numbered legend):
@@ -174,6 +194,7 @@ bibliography_tools/
 ├── bibliometrics.py             # download a topic's papers from OpenAlex
 ├── make_influence_report.py     # influence maps: paper / series / author / funder / project
 ├── make_influence_figure.py     # publication figure (PDF/SVG/PNG) + interactive HTML
+├── make_author_relationship.py  # citations between two authors over time
 ├── make_influence_pdf.py        # A3 PDF from an influence map
 ├── openalex_client.py           # shared HTTP: API key, polite pool, retries, --config
 ├── build_all.sh  deploy.sh      # build and deploy every topic
