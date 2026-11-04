@@ -75,8 +75,12 @@ KNOWN_YEAR_FIXES = {
 
 
 def node_radius(cit):
-    """Radius in points; area ~ log of citations."""
-    return 1.2 + 0.8 * math.log1p(cit or 0)
+    """Radius in points; area ~ log of citations, times node_radius.scale (set per figure
+    so that figures with only lowly cited works do not come out as tiny dots)."""
+    return (1.2 + 0.8 * math.log1p(cit or 0)) * node_radius.scale
+
+
+node_radius.scale = 1.0
 
 
 def place_nodes(items, unit, x_slot, side_sign, placed, y_start, slot_units=lambda yr: 1,
@@ -553,6 +557,9 @@ def main():
                     help="Minimum height/width of the plot area (default 0.6), and a quarter of it "
                          "for each populated band. A flat figure (few years, short stacks) is "
                          "made taller by spacing the dots further apart vertically; 0 turns this off")
+    ap.add_argument("--node-scale", type=float, default=None, dest="node_scale",
+                    help="Multiply all dot sizes (default: automatic, up to 3x, so that the largest "
+                         "non-focal dot is at least ~7 pt in radius; 1 = never enlarge)")
     ap.add_argument("--fix-year", nargs="+", default=[], dest="fix_year", metavar="KEY=YEAR",
                     help="Correct a mis-dated work: KEY is an OpenAlex id (W123...) or a title "
                          "fragment, e.g. --fix-year W1568390176=1965")
@@ -705,6 +712,23 @@ def main():
     leg_cols = min(n_leg, 3)
     leg_h = 12 + 10 * math.ceil(n_leg / leg_cols)       # height of the legend block, points
 
+    # Dot-size scale: with only lowly cited works left (e.g. --hide cited on a recent
+    # paper) every dot would be tiny, so enlarge them until the biggest reaches ~7 pt.
+    node_radius.scale = 1.0
+    if args.node_scale is not None:
+        node_radius.scale = args.node_scale
+    else:
+        others_r = [node_radius(w.get("cit")) for wid, w in keep.items() if wid not in focal_ids]
+        if others_r and max(others_r) < 7.0:
+            node_radius.scale = min(3.0, 7.0 / max(others_r))
+            print(f"  Dot sizes enlarged x{node_radius.scale:.1f} (largest visible work is small)")
+
+    # Size-key values that actually occur (so a figure of lowly cited works does not show
+    # a 1,000-citation circle), and enough legend height for the biggest key marker.
+    max_c = max([keep[w].get("cit") or 0 for w in keep if w not in focal_ids] + [1])
+    size_vals = [c for c in (1, 10, 100, 1000) if c <= max_c][-3:] or [1]
+    leg_h = max(leg_h, 2 * node_radius(size_vals[-1]) + 22)
+
     n_clamped = sum(1 for w in keep.values() if floor and int(w.get("year") or 0) < floor)
     years = [year_of(w) for w in keep.values()]
     fy = [year_of(works[f]) for f in focal_ids]
@@ -772,7 +796,9 @@ def main():
     # Preferred layout first. If the figure comes out too flat (few years, so each stack
     # lies in one wide row), keep the spread-out columns but open up the vertical spacing
     # between dots until the plot reaches --min-aspect (the dots themselves stay round).
-    flat = lambda L_: L_["aspect"] < args.min_aspect or L_["band"] < args.min_aspect / 4
+    two_sided = bool((upper_direct or second) and (lower or second_lo))
+    target = args.min_aspect * (1.0 if two_sided else 0.7)      # one populated band needs less height
+    flat = lambda L_: L_["aspect"] < target or L_["band"] < args.min_aspect / 4
     L = layout(args.stack_cap, None)
     if not args.height_mm and args.min_aspect and flat(L):
         for pad in (1.6, 2.4, 3.4, 4.6, 6, 8, 10, 13, 16, 20, 25, 32):
@@ -976,7 +1002,7 @@ def main():
     leg1 = fig.legend(handles=handles, loc="lower left", bbox_to_anchor=(left - 0.005, 0.0),
                       frameon=False, fontsize=6.5, ncol=leg_cols,
                       handletextpad=0.3, columnspacing=1.4, borderaxespad=0.1)
-    sizes = [10, 100, 1000]
+    sizes = size_vals
     size_handles = [Line2D([], [], marker="o", ls="", mfc="#BBBBBB", mec="white",
                            markersize=2 * node_radius(c), label=f"{c:,}") for c in sizes]
     fig.legend(handles=size_handles, title="Citations", loc="lower right",
@@ -1061,7 +1087,7 @@ def main():
             "groups": groups, "drawEdges": args.edges, "bothColor": BOTH_COLOR,
             "focalWord": "a series paper" if len(focal_ids) > 1 else "the paper",
             "showUp": show_up, "showLo": show_lo,
-            "sizes": [f"{c:,}" for c in (10, 100, 1000)],
+            "sizes": [f"{c:,}" for c in size_vals],
         }
         if args.title and args.title != "citation":
             title_txt, heading = args.title, None

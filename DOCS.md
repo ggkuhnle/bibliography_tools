@@ -777,6 +777,7 @@ labels follow one rule: `Cox 1972` (one author), `Mantel & Haenszel 1959` (two),
 | `--label-by citations\|links` | `citations` | Number the most cited works, or those linked to the most focal papers |
 | `--min-year Y` | earliest − 15 | Older works collapse into one "≤Y" column (0 = no limit) |
 | `--edges focal\|all\|none` | `focal` | Draw only edges touching a focal paper, all edges, or none |
+| `--node-scale X` | automatic | Multiply all dot sizes. By default dots are enlarged (up to 3×) when the largest non-focal work is small, e.g. `--hide cited` on a recent paper; the size key follows and shows only sizes that occur. `1` never enlarges |
 | `--min-aspect R` | 0.6 | Minimum height/width of the plot area (and a quarter of it for each populated band). A flat figure is made taller by spacing its dots further apart vertically; `0` turns this off |
 | `--stack-cap N` | 25 | Years with more works than this on one side are drawn wider (0 = uniform) |
 | `--fix-year KEY=YEAR …` | — | Correct a mis-dated work; KEY is an OpenAlex id (`W123…`) or a title fragment |
