@@ -750,7 +750,14 @@ python make_influence_figure.py --dois 10.1093/ajcn/nqac055 --depth 3 --depth-ci
   one wide, flat row. If the plot comes out lower than `--min-aspect` (or a populated band is
   shorter than a quarter of it), the columns stay as wide as before but the dots are spaced
   further apart vertically (the dots themselves stay round) until the target is met. Dense
-  figures are not affected.own by name (for example
+  figures are not affected.
+
+#### Labels
+
+Series papers are labelled beside their circles. `--label-top N` additionally numbers the N
+most-cited other works inside their circles and lists them in a key under the plot. All author
+labels follow one rule: `Cox 1972` (one author), `Mantel & Haenszel 1959` (two),
+`Higgins et al. 2008` (three or more); group authors are shown by name (for example
 `Biomarkers Definitions Working Group`); with no author data the title is used.
 
 #### Options
