@@ -1595,19 +1595,28 @@ def _fetch_by_doi(doi, con) -> Optional[dict]:
 
 def _fetch_references(work, con, limit):
     work_id = work["id"]
-    cached  = _cache_edges_get(con, work_id, "out")
-    ref_ids = work.get("ref_ids", [])[:limit]
-    if cached is not None:
-        ref_ids = cached[:limit]
-    else:
-        _cache_edges_put(con, work_id, ref_ids)
+    all_refs = list(work.get("ref_ids", []))
+    cached   = _cache_edges_get(con, work_id, "out") or []
+    # Store the full reference list (not just the first `limit`), and repair
+    # caches written by earlier crawls that kept only a truncated list.
+    if len(set(cached)) < len(set(all_refs)):
+        _cache_edges_put(con, work_id, all_refs)
+    ref_ids = (all_refs or cached)[:limit]
     return [w for rid in ref_ids for w in [_fetch_work(rid, con)] if w]
 
 
 def _fetch_citers(work_id, con, limit):
     cached = _cache_edges_get(con, work_id, "in")
     if cached is not None:
-        return [w for cid in cached[:limit] for w in [_fetch_work(cid, con)] if w]
+        # A cached list is only trusted if it is as long as was asked for or covers
+        # (nearly) all known citations; small layer-2 fetches would otherwise be
+        # mistaken for the full citer list.
+        known = (_fetch_work(work_id, con) or {}).get("cit") or 0
+        need = min(limit, known - max(2, known // 10))
+        if len(cached) >= need:
+            works = [w for cid in cached for w in [_fetch_work(cid, con)] if w]
+            works.sort(key=lambda w: -(w.get("cit") or 0))
+            return works[:limit]
     citers = []
     cursor = "*"
     while len(citers) < limit:
@@ -2341,7 +2350,8 @@ def _fetch_author_works_openalex(author_id: str, con, limit: int = 500) -> list:
 
 
 def _crawl_author(focal_works: list, depth: int, max_refs: int,
-                  max_cites_per_paper: int, con, d2_seeds: int = 15) -> tuple:
+                  max_cites_per_paper: int, con, d2_seeds: int = 15,
+                  back_depth: int = 1, back_out: Optional[set] = None) -> tuple:
     """
     Crawl citation neighbourhood around all author papers.
     Returns (works, edges, roles) where roles are:
@@ -2400,6 +2410,29 @@ def _crawl_author(focal_works: list, depth: int, max_refs: int,
                     roles.setdefault(w["id"], "d2")
                     new_layer.append(w)
                 edges_set.add((w["id"], seed["id"]))
+        print(f"    +{len(new_layer)} new papers")
+        prev_layer = new_layer
+
+    # Layers 2..back_depth backward: references of the most-cited references of
+    # the previous layer ("cited cited"). Ids are reported in back_out (roles
+    # stay "d2" so existing consumers are unaffected).
+    prev_layer = [works[wid] for wid in roles
+                  if roles[wid] == "cited_by_author" and wid in works]
+    for layer in range(2, back_depth + 1):
+        top_seeds = sorted(prev_layer, key=lambda w: w.get("cit", 0), reverse=True)[:d2_seeds]
+        if not top_seeds:
+            break
+        print(f"  layer {layer} backward — {len(top_seeds)} seeds × up to {d2_seeds} references …")
+        new_layer = []
+        for seed in top_seeds:
+            for w in _fetch_references(seed, con, d2_seeds):
+                if w["id"] not in works:
+                    works[w["id"]] = w
+                    roles.setdefault(w["id"], "d2")
+                    new_layer.append(w)
+                    if back_out is not None:
+                        back_out.add(w["id"])
+                edges_set.add((seed["id"], w["id"]))
         print(f"    +{len(new_layer)} new papers")
         prev_layer = new_layer
 
