@@ -1278,12 +1278,12 @@ labels, tooltips and titles. Safe to delete; it is refetched on demand.
 ```bash
 # Push to another machine
 rsync -avz --exclude='.git/' --exclude='venv/' \
-  ~/Documents/bibliography_tools/ \
+  ~/Projects/bibliography_tools/ \
   WorkLinux:~/Projects/bibliography_tools/
 
 # Pull from another machine
 rsync -avz WorkLinux:~/Projects/bibliography_tools/data/ \
-  ~/Documents/bibliography_tools/data/
+  ~/Projects/bibliography_tools/data/
 ```
 
 To recreate the Python environment on a new machine:
